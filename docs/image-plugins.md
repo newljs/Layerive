@@ -129,7 +129,7 @@ server/plugins.test.mjs 的 example.product-photo 展示了一个未在主执行
 
 ## 数据与旧接口兼容
 
-- 九项原专项路由均映射到同一插件入口；局部批量路由不变。`/generate` 若明确传入已注册专项 operation，也转入插件校验，避免绕过去背景等输出规则；普通 auto/text_to_image/edit_prompt 行为不变。
+- 九项原专项路由均映射到同一插件入口，局部批量沿用原路由。`/generate` 明确传入已注册的专项 operation 时转入插件校验。内置和声明式编辑插件共用图片模型的 `edit_prompt` 能力。旧的图生图、改字、去水印等模型能力标记在读取时合并到 `edit_prompt`，任务 operation 和插件标识沿用原值。
 - 新 GET /api/plugins 返回公开元数据；POST /api/projects/:id/plugins/:pluginId/run 返回原 GenerateResult。
 - 新任务在 generation_tasks.input_json.plugin 保存 { id, version, apiVersion }；任务查询附带可空 plugin。旧任务缺少该字段时仍可读取。
 - 原 operation_type、阶段、错误码、参数和 localEdit / fusion / extraction JSON 结构保留；SQLite 没有新增表或列。

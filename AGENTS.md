@@ -3,7 +3,7 @@
 > **维护契约（必须遵守）**：只要改动了项目的功能、架构、数据结构、API、模型适配、运行方式、文件位置或重要约束，必须在同一次改动中更新本文件。先核对相关实现，再更新受影响章节；不要仅凭 README 推断。纯格式调整且不改变行为时可不更新。  
 > 更新时请同步修改本文的“最后核对”日期和相应内容；若现有描述不再可信，优先修正文档而不是保留过期说明。
 
-**最后核对**：2026-10-29（核对上色与线稿三模式及通用插件弹窗改版，48 项服务端测试与生产构建通过；上色与线稿插件扩展三模式并按模式显隐及过滤参数，插件版本更新为 1.1.0；合入 PR #9，补齐中英文 README 的 Docker 首次启动、日志、停止/重启、升级、端口冲突、数据迁移和宿主机模型联网说明；新增基于 library/node:24-alpine 的 Docker 多阶段构建与 Compose 本机部署、非 root 运行、数据/配置命名卷和健康检查；容器监听地址可配置，恢复后退出由 Docker 重启；全图文字清理改为仅调用图片编辑模型，无需视觉配置；使用明确的文字/数字/水印/logo 清理及其他内容保留提示词，完整结果按原尺寸 PNG 保存，支持取消和失败不发布版本，双语界面说明不保证逐像素保留；删除插件版本更新为 1.1.0；新增 Seedream 5.0 Pro/Flash、Qwen-Image 3.0 Pro/3.0 与 2.1 Pro/Turbo、FLUX.2 Pro 原生协议与推荐型号，验证有序双图、候选/批量、透明能力边界、异步轮询取消及只读连接检查；整图清理视觉分析时限由 120 秒延长为 240 秒，保留 300 秒任务总预算与取消；超时覆盖完整响应接收并提供双语稳定错误码；提示词画廊添加/编辑弹窗改为内容自适应的紧凑双栏，配图点击上传、标题分类并排、提示词分组和固定保存提示，适配窄屏/矮窗口/暗色及双语；浏览器原生确认框统一替换为应用内弹窗，提交锁定、错误重试、键盘焦点及暗色双语适配；删除版本仅引用冲突允许再次强制确认；弹窗和画布浮窗统一固定标题/关闭及操作区，仅中间内容滚动，适配矮窗口与窄画布；对比弹窗固定顶部与历史条、图片自适应高度，历史图以箭头/渐隐浏览，弹窗滚动条统一细圆角并适配暗色；前后对比分隔线和手柄支持鼠标/触屏拖动，与底部滑块同步并支持键盘调节；发行版本更新到 0.1.9，GitHub 标签必须与 package.json 版本一致，CI 在打包前校验；macOS arm64 使用 macos-15，Intel x64 使用 macos-15-intel；此前桌面图标以 SVG 母版生成透明 PNG 和七尺寸 Windows ICO，去除白底与烘焙阴影并放大标志，Windows 安装包和窗口统一使用 ICO，构建前自动刷新图标；工作台横向功能栏新增溢出时左右滚动按钮、边缘渐隐、鼠标滚轮及键盘浏览，兼容动态插件、中英文、暗色与减少动态效果；工具栏将黑白照片上色入口移动到融合模式按钮之后；此前宣传视频目录整体取消 Git 跟踪并加入忽略规则，仅保留本地；新增文字识别扫描、图片任务阶段动效、局部选区动效与解码后结果淡入；任务动效绑定提交图片和选区，兼容暗色模式与减少动态效果；文字识别弹窗隔离过期请求；扩图目标画布过渡与新增区域流光、融合落点反馈、新版本历史高亮和版本树淡入）
+**最后核对**：2026-12-03（修正 GPT Image 旧响应字段、Gemini 合法比例与 PNG 请求、Seedream 5.5 接入点声明及 FLUX 3 宽高比校验；四家生图预设升级至 GPT Image 2.6、Nano Banana 2.1、Seedream 5.5 和 FLUX 3，保留旧模型配置和请求分支；模型配置合并本地接入入口，图片和视觉分组支持可持久化的拖拽及键盘排序；图片模型能力归并为图片生成与图片编辑，兼容旧配置中的操作标记，工作台和服务端统一按能力判断；日日新图片预设默认改为 U1.6 Lite，前后端共用五个 2K 与一个 4K 推荐尺寸；核对上色与线稿三模式及通用插件弹窗改版，48 项服务端测试与生产构建通过；上色与线稿插件扩展三模式并按模式显隐及过滤参数，插件版本更新为 1.1.0；合入 PR #9，补齐中英文 README 的 Docker 首次启动、日志、停止/重启、升级、端口冲突、数据迁移和宿主机模型联网说明；新增基于 library/node:24-alpine 的 Docker 多阶段构建与 Compose 本机部署、非 root 运行、数据/配置命名卷和健康检查；容器监听地址可配置，恢复后退出由 Docker 重启；全图文字清理改为仅调用图片编辑模型，无需视觉配置；使用明确的文字/数字/水印/logo 清理及其他内容保留提示词，完整结果按原尺寸 PNG 保存，支持取消和失败不发布版本，双语界面说明不保证逐像素保留；删除插件版本更新为 1.1.0；新增 Seedream 5.0 Pro/Flash、Qwen-Image 3.0 Pro/3.0 与 2.1 Pro/Turbo、FLUX.2 Pro 原生协议与推荐型号，验证有序双图、候选/批量、透明能力边界、异步轮询取消及只读连接检查；整图清理视觉分析时限由 120 秒延长为 240 秒，保留 300 秒任务总预算与取消；超时覆盖完整响应接收并提供双语稳定错误码；提示词画廊添加/编辑弹窗改为内容自适应的紧凑双栏，配图点击上传、标题分类并排、提示词分组和固定保存提示，适配窄屏/矮窗口/暗色及双语；浏览器原生确认框统一替换为应用内弹窗，提交锁定、错误重试、键盘焦点及暗色双语适配；删除版本仅引用冲突允许再次强制确认；弹窗和画布浮窗统一固定标题/关闭及操作区，仅中间内容滚动，适配矮窗口与窄画布；对比弹窗固定顶部与历史条、图片自适应高度，历史图以箭头/渐隐浏览，弹窗滚动条统一细圆角并适配暗色；前后对比分隔线和手柄支持鼠标/触屏拖动，与底部滑块同步并支持键盘调节；发行版本更新到 0.1.9，GitHub 标签必须与 package.json 版本一致，CI 在打包前校验；macOS arm64 使用 macos-15，Intel x64 使用 macos-15-intel；此前桌面图标以 SVG 母版生成透明 PNG 和七尺寸 Windows ICO，去除白底与烘焙阴影并放大标志，Windows 安装包和窗口统一使用 ICO，构建前自动刷新图标；工作台横向功能栏新增溢出时左右滚动按钮、边缘渐隐、鼠标滚轮及键盘浏览，兼容动态插件、中英文、暗色与减少动态效果；工具栏将黑白照片上色入口移动到融合模式按钮之后；此前宣传视频目录整体取消 Git 跟踪并加入忽略规则，仅保留本地；新增文字识别扫描、图片任务阶段动效、局部选区动效与解码后结果淡入；任务动效绑定提交图片和选区，兼容暗色模式与减少动态效果；文字识别弹窗隔离过期请求；扩图目标画布过渡与新增区域流光、融合落点反馈、新版本历史高亮和版本树淡入）
 **项目定位**：Layerive 是一个仅本地运行的、以“项目 + 图片版本树”为中心的 AI 图片创作工作台。它将文生图、基于图片的编辑、融合、文字编辑、局部编辑、删除元素、去除背景、扩图、去水印、对话记录和项目备份统一保存到本机。
 
 ## 1. 运行与边界
@@ -83,9 +83,12 @@
 
 ### 模型管理
 
-- 本地模型：模型配置页提供「添加图片生成模型 / 添加视觉识别模型 / 添加本地模型」独立图标文字入口；表单以「接入方式」切换在线与本地，`provider: local` 同时适用于图片与视觉模型。本地图片默认 OpenAI Images、`http://127.0.0.1:8000/v1`、1024×1024、PNG、单张、仅文生图、不声明透明能力；视觉默认 Chat Completions、`http://127.0.0.1:1234/v1`，也可选择 Responses。地址/端口可修改，模型名必须填写服务实际加载的名称。仅连接已启动的兼容服务，不安装/加载模型文件，不适配原生 ComfyUI 工作流。API Key 可留空，空 Key 请求不发送 Authorization，填写后正常发送 Bearer；在线模型仍要求 Key。切换在线/本地时清空原 Key，避免误带到另一个服务。本地图片连接测试查询 `/models` 并校验名称，视觉测试使用所选协议发起简短文本请求；连接成功不保证该模型具备图片生成/理解/编辑能力。
+- 本地模型：模型配置页提供「添加图片生成模型 / 添加视觉识别模型」两个入口；创建本地模型时在对应表单以「接入方式」切换在线与本地，`provider: local` 同时适用于图片与视觉模型。本地图片默认 OpenAI Images、`http://127.0.0.1:8000/v1`、1024×1024、PNG、单张、仅文生图、不声明透明能力；视觉默认 Chat Completions、`http://127.0.0.1:1234/v1`，也可选择 Responses。地址/端口可修改，模型名必须填写服务实际加载的名称。仅连接已启动的兼容服务，不安装/加载模型文件，不适配原生 ComfyUI 工作流。API Key 可留空，空 Key 请求不发送 Authorization，填写后正常发送 Bearer；在线模型仍要求 Key。切换在线/本地时清空原 Key，避免误带到另一个服务。本地图片连接测试查询 `/models` 并校验名称，视觉测试使用所选协议发起简短文本请求；连接成功不保证该模型具备图片生成/理解/编辑能力。
 
-- 图片模型：新增、编辑、删除、连接测试、设置默认模型，并按能力控制工作台可用操作。图片预设（日日新、OpenAI、Gemini、Grok、豆包 Seedream、Qwen-Image、FLUX.2、自定义）只填充推荐初值；图片 API 协议独立选择 OpenAI Images、Gemini Interactions、Grok Images、Seedream Images、Qwen Images 或 BFL FLUX。每个模型保存可选尺寸、输出格式、透明背景和单次最大图片数，工作台和服务端均据此约束参数。新增预设提供推荐型号选择并保留可编辑的模型 ID / 接入点，分别包含 Seedream 5.0 Pro / Flash、Qwen-Image 3.0 Pro / 3.0 / 2.1 Pro / 2.1 Turbo 与固定版本 FLUX.2 Pro；三家默认优先使用 Pro。Seedream 支持 PNG/JPEG，Qwen 固定 PNG，FLUX 支持 PNG/JPEG/WebP；质量选项对这三种原生协议禁用且不传给平台。透明背景仅对 Qwen 2.1 的两个官方名称开放，并沿用去背景的 Alpha 校验；Seedream 和 FLUX 暂不提供透明生成或去背景。配置步骤、限制和官方依据见 `docs/model-providers.md`。
+- 图片模型：新增、编辑、删除、连接测试、分组排序、设置默认模型，并按能力控制工作台操作。预设只填推荐初值，图片协议独立选择。OpenAI、Gemini、Seedream 和 FLUX 的新建默认型号分别为 `gpt-image-2.6-sunburst`、`gemini-nano-banana-2.1`、`doubao-seedream-5-5-261028`、`flux-3-image`，候选清单前后端共用 `server/image-model-variants.json`，Docker 前端构建也需复制该资源。保留 GPT Image 旧版、旧版 Gemini、Seedream 5.0 和 FLUX.2 Pro 的现有配置与兼容请求。Seedream 5.5 和 Qwen 2.1 官方型号可启用透明 PNG，并沿用去背景 Alpha 校验。详见 `docs/model-providers.md`。
+- 模型排序：已保存的图片和视觉模型各自组内可拖动手柄排序，手柄也支持上下方向键。拖动时标记插入位置，靠近视口边缘可自动滚动长列表。排序写入本机模型数组，工作台下拉列表沿用相同顺序，当前表单输入及图片/视觉默认模型 ID 保持原值。
+- 日日新图片预设：默认模型为 `sensenova-u1.6-lite`，默认尺寸为 2048×2048。可选尺寸依次为 2048×2048、2720×1536、1536×2720、1664×2496、2496×1664、4096×4096。新建表单、工作台回退和服务端共用 `server/sensenova-image-preset.json`，该文件也纳入 Docker 构建阶段。已保存的模型 ID 和显式尺寸列表继续使用原配置。
+- 图片模型能力只有「图片生成」和「图片编辑」两项，可独立勾选。图片编辑统一覆盖图生图、提示词改图、批量改图、去水印、改字及其他专项编辑；工作台按能力启用对应功能。需要视觉规划、透明 PNG 或多图输入的操作仍分别检查所需条件。
 - 视觉识别模型：新增、编辑、删除、连接测试、设置默认识别模型；可选择 Anthropic Messages、Chat Completions 或 Responses API 格式（新建默认 Chat Completions），供改字、局部编辑、去水印、去除背景、提取素材规划使用。工作台顶部可为当前项目切换视觉识别模型，选择保存在项目 `draft.visionModelId` 中；旧项目或已删除的选择回退到全局识别默认模型。API Key 输入框可切换显示 / 隐藏。
 - 模型日志：工作台右上角、模型配置按钮旁有项目级「模型日志」入口。弹窗展示最近 100 次视觉理解与图片模型调用的阶段、模型、状态、请求摘要、视觉模型返回的独立思考 / 推理字段（供应商未返回时明确标示）、结构化产出、生成提示词、耗时和错误；执行中每 2.5 秒刷新。日志只保存文本和元数据，禁止保存 API Key、请求图片 Base64 或模型返回的图片字节。
 - 已适配图像提供商：OpenAI 兼容、SenseNova、Gemini、Grok；另有仅服务端兼容的本地 `mock` 演示路径。
@@ -137,6 +140,7 @@ server/
   plugin-api.test.mjs        新旧九操作入口等价、插件记录、规划取消/拒绝、失败与复制导入回归
   db.mjs                    SQLite 初始化、目录常量、DTO 转换
   models.mjs                config/models.json 的读写、脱敏与模型规范化
+  sensenova-image-preset.json 日日新图片预设的默认型号、尺寸和比例标签，前后端共用
   png.mjs                   演示图和缩略图的 PNG 工具
   local-edit.mjs            Sharp 图片规范化（含日日新请求副本）、坐标校验、选区细节裁剪、单区/多区域并集回填与保护区像素保留
   cleanup.mjs               整图删除场景、保留人物点位校验、视觉规划/多目标保护校验与直接文字清理提示词
@@ -192,7 +196,7 @@ work/                       临时工作目录（被 Git 忽略）
 
 1. `home`：项目列表、导入/导出/完整备份、模型设置入口。
 2. `workspace`：指定 `projectId` 的创作工作台。
-3. `models`：图片模型和视觉识别模型的增删改、测试、设为默认。
+3. `models`：图片模型和视觉识别模型的增删改、组内排序、测试、设为默认。
 
 全局语言状态由 `src/i18n/index.tsx` 的 `LanguageProvider` 提供（挂载于 `main.tsx`），context 暴露 `{ language, setLanguage, t, tf }`；组件渲染内一律用 `t()`（受 `TranslationKey` 类型约束），动态码（服务端 `err.*` / `msg.*`）与非 React 模块用 `tf(key, fallback, params)`，查不到 key 时回退 fallback（通常是服务端中文原文或用户内容）。新增 UI 文案时必须在 `zh-CN.ts` 加 key 并同步补齐 `en-US.ts`，类型检查会拦截遗漏；日期时间统一用 `localeFor(language)`（`zh-CN` / `en-US`）构造 `Intl.DateTimeFormat`，不要再硬编码 locale。
 
@@ -270,7 +274,7 @@ work/                       临时工作目录（被 Git 忽略）
 - `operation: auto`：有输入图时为 `edit_prompt`，否则为 `text_to_image`。
 - `/fusion` 校验项目内两张不同图片、四种子模式、0–100% 落点、补充要求与模型能力后立即返回 202；融合插件的 `prepare()` 在共用任务内规范化两张静态图片（EXIF 转正、sRGB、最多 4000 万像素，参考图最长边 ≤4096），调用视觉模型返回严格 `applicable` / `intent` / `edit_prompt` JSON，再把原主图和参考图按顺序送入图片模型。任务总超时 300 秒，两阶段共用 AbortController；任务 JSON `fusion` 保存 mode / point / instruction / referenceImageId / visionModelId / intent，不存图片字节或 API Key。成功事务写入两条 `version_inputs`（source / fusion_reference），旧 SQLite 表结构无需迁移。融合参考上传素材的 `images.source_type='fusion_reference'`，文件保存在项目 `uploads/`，不自动建立上传版本；从列表移出只改草稿，不删除项目素材。任务取消、重启、备份恢复与普通生成共用生命周期。
 - 选择上传图片作为改图输入时，前端通过 `closestSizeForDimensions()` 把生成尺寸切换为当前图片模型声明的最接近宽高比；固定尺寸模型只能保证比例尽量一致，不能保证输出像素值与原图完全相同。
-- 日日新 U1.5 Lite 的所有带图编辑在发往平台前会由 Sharp 生成临时请求副本：按 EXIF 方向转正并转为 sRGB，以工作台选中的合法尺寸作为画布（无合法尺寸时自动限制到 512–4096px、32px 整倍数及最大 3:1），等比缩放并用边缘像素补边，不改写项目原图；PNG 超过 10MB 时回退高质量 JPEG。`/images/edits` 固定传 `size: "auto"`，由规范化参考图决定输出比例。平台仍拒绝输入时，任务错误会保留经过截断与空白清理的原始平台信息，不能再用旧的统一尺寸文案覆盖具体原因。
+- 日日新适配器的带图编辑在发往平台前会由 Sharp 生成临时请求副本：按 EXIF 方向转正并转为 sRGB，以工作台选中的合法尺寸作为画布（无合法尺寸时自动限制到 512–4096px、32px 整倍数及最大 3:1），等比缩放并用边缘像素补边，不改写项目原图；PNG 超过 10MB 时回退高质量 JPEG。`/images/edits` 固定传 `size: "auto"`，由规范化参考图决定输出比例。平台仍拒绝输入时，任务错误会保留经过截断与空白清理的原始平台信息，不能再用旧的统一尺寸文案覆盖具体原因。
 - 项目风格提示词只追加到无输入图的文生图，避免重绘已有图片的风格。
 - `/generate` 的多图意图判断在 `runGenerationTask()` 内使用工作台所选视觉模型（`visionModelId`，缺省回退全局识别默认模型）：数量大于 1 且提示词非空时把任务 `stage` 置为 `planning`，要求模型返回 `different` 与恰好 N 条可选子提示词。仅当 `different=true`、条数正确且互不重复时进入 `different` 模式并逐条生成；普通候选、含糊判断、条数不足或重复提示词均保守回退 `same` 模式，继续按原提示词生成 N 张。判断结果写入 `generation_tasks.input_json.promptMode`；不同提示词模式会为每个成功输出保留原始提示词索引，若部分请求失败则任务与版本为 `partial`，消息中的 `prompts` 只和实际输出图片一一对应。单张或空提示词不调用视觉模型；多图请求提交时即校验视觉模型存在，视觉请求硬失败则任务失败。旧消息的 `splitPrompts` 仅为历史展示兼容，新请求忽略该字段。
 - `/batch-edit` 不走 `/generate` 的多图意图判断，也不使用图片接口原生 `n`：`startBatchEdit()` 校验模板中的全部变量及其等长值列表，先创建一个 `generating` 批量版本和主任务；`runBatchEditTask()` 再按图片行同时替换多个变量，形成完整提示词，并以 `count=1` 串行调用同一模型和同一参考图。旧调用方仅传一个变量的 `values` 数组时仍兼容。每张输出文件写完后用独立 SQLite 事务追加 `images`、更新任务 JSON；第一张同时设置版本选中图和项目指针。全部完成后写一条结果消息；混合成功/失败为 `partial`，全失败时软删除空版本，取消时保留已有输出。
@@ -283,7 +287,7 @@ work/                       临时工作目录（被 Git 忽略）
 - `outpaint` 直接构建保留原图、仅扩展新增区域的提示词；`enhance` 直接构建提升清晰度、但不改变原图内容的改图提示词。
 - `remove_watermark` 在任务内让视觉模型判断并定位水印；若未发现水印则以 watermark.notFound 标记任务失败，不调用图片模型。edit_text 同样把视觉规划纳入任务取消/日志/超时；对话记录修改项或操作摘要，实际图片提示词保存在 effectivePrompt 和模型日志。
 - `extract_asset` 请求体携带 canvas 截图（base64）、百分比 rect、可选 mode（selection / clothing / accessory / pattern / background，缺省 selection）、hint（≤1000 字符）及 visionModelId。先校验场景、视觉模型、图片模型 edit_prompt 能力及截图，再保存未版本化 extract 素材（projects/<id>/extracts/），立即返回 202。后台视觉规划依据场景生成 subject / edit_prompt（applicable:false 时以 extract.notApplicable 停止，缺有效目标/提示词以 extract.invalidPlan 停止），最终提示词强制追加场景规则以防退化成普通主体提取；planning / generating 共用 AbortController、300 秒任务预算。保持当前模型数量/尺寸/格式，强制 transparent=false（服饰采用商品展示背景）。成功版本挂在原图版本下游，version_inputs 同时关联截图 source 与原图 original；失败/取消不发布提取版本。
-- 模型必须声明能力。局部编辑、删除元素、去除背景、改字、扩图、去水印、提取素材映射为图片模型的 `edit_prompt` 能力；视觉识别模型仅用于理解与规划，不能出图。去除背景额外要求图片模型声明 `transparentBackground=true` 且输出格式包含 PNG。
+- 图片生成能力使用 `text_to_image`，图片编辑能力使用 `edit_prompt`。旧配置或 API 请求中的 `image_to_image`、`edit_text`、`remove_watermark` 及其他内置编辑操作标记，在读取或保存时统一为 `edit_prompt`；已有能力可在表单中直接切换，更新请求省略能力字段时保留同类型模型的声明。旧请求 operation 和版本类型继续使用原值。普通 `/generate` 还会按实际有无输入图检查编辑或生成能力，专项插件检查自身声明。视觉识别模型仅用于理解与规划，去除背景额外要求图片模型声明 `transparentBackground=true` 且输出格式包含 PNG。
 
 ## 7. 模型适配和安全注意事项
 
@@ -296,18 +300,18 @@ work/                       临时工作目录（被 Git 忽略）
 | 图片 API 协议 | 图像适配实现 | 备注 |
 | --- | --- | --- |
 | `openai_images` | Images `generations` / `edits` | 编辑走 multipart；文生图走 JSON；日日新预设使用该协议时走专用 JSON 分支，生成默认 `watermark: false`、`prompt_extend: true`，编辑输入自动规范化并使用 `size: auto` |
-| `gemini_interactions` | `/interactions` | 尺寸映射为 aspect ratio，返回图片块 |
+| `gemini_interactions` | `/interactions` | 尺寸映射为 aspect ratio，新版同时传 image_size，返回图片块 |
 | `grok_images` | Images `generations` / `edits` | 输入图以 data URL 放入 JSON |
 | `seedream_images` | JSON `/images/generations` | 文生图省略 image，编辑用单个 data URL / 有序数组；固定无水印，每请求单图，不传 n / 组图 / 图层拆分参数 |
 | `qwen_images` | 百炼兼容模式 JSON `/images/generations` | 文生图/编辑统一端点，编辑为 image data URL / 有序数组；原生整数 n（应用限制 1–4），PNG / URL 下载，不走 multipart / mask；编辑关闭提示词扩写 |
-| `bfl_flux` | POST `/<模型名>` → 返回的 polling_url | x-key 认证；input_image / input_image_2… 按序传完整 Base64，每请求单图；Pending / Reasoning / Generating 等待，Ready 下载 result.sample，审核拒绝及其他终态失败 |
+| `bfl_flux` | POST `/<模型名>` → 返回的 polling_url | x-key 认证；FLUX 3 使用 images，FLUX.2 用 input_image / input_image_2… 按序传 Base64，每请求单图；Pending / Reasoning / Generating 等待，Ready 下载 result.sample，审核拒绝及其他终态失败 |
 | `mock` | 本地演示 PNG | 仅服务端兼容路径；配置 UI 的常规提供商集合不包含它 |
 
 - 图片模型保存 `provider` 预设和独立的 `imageApiFormat`。预设只提供默认服务地址、模型、尺寸和输出能力，不得从 Base URL 推断并覆盖用户已保存的预设或协议。旧配置读取时按原 `provider` 补齐协议和能力字段；下一次保存写入新字段。`sizeOptions` 为最多 20 个合法 `宽x高` 值，`outputFormats` 只可含 PNG/JPEG/WebP，`maxCount` 为 1–4；服务端必须在每条图片任务开始时再次规范化这些值。
-- 三家新增原生协议位于 `server/image-providers.mjs`，由 `index.mjs` 的统一图片调用分派，复用模型日志、限流重试、插件、版本事务与同一个 AbortSignal。Seedream/FLUX 不支持原生 n，由现有并发上限 2 的候选调度完成 1–4 张；Qwen 原生 n 继续共用候选补发规则。Seedream/Qwen 有序 image 数组及 FLUX 有序 input_image 字段不允许丢弃参考图。输入上限 Seedream=10、Qwen 3.0=3 / 2.1=10、FLUX Pro=8；调用前验证尺寸像素与比例限制（FLUX 额外为 16px 倍数、最多 4×1024×1024 像素），不以修改用户输入或降级单图绕过拒绝。
+- GPT Image 文生图接收 JSON 并自动返回 Base64，省略弃用的 response_format，改图保持 multipart。Nano Banana 2.1 / Pro 的 Interactions 请求固定 `Api-Revision: 2026-05-20`，图片响应配置使用最接近的官方比例和 1K/2K/4K 档位；PNG 输出由宿主按需转码，请求不发送 PNG MIME。Seedream 5.5 调用统一生图端点，单图或有序数组作为 `image`，支持 8,294,400 像素与 `background: transparent`。方舟 ep- 接入点只有显式保存 seedreamEndpointVersion=5.5 才启用同等能力，未声明的旧配置沿用旧范围。FLUX 3 Image / Klein 用有序 `images` 数组（最多 10 张）和宽高，完整款限制宽高比不超过 8:1，不发送格式字段，下载后按选择本地转码。FLUX.2 Pro 继续使用独立 `input_image` 字段（最多 8 张）和 16px 对齐尺寸。Seedream/FLUX 逐张调度，多候选并发上限 2；Qwen 原生 n 沿用原规则。
 - FLUX 使用平台返回的 polling_url（支持官方区域路由），带 Key 的请求拒绝跳转，轮询地址只能为配置的同源或 HTTPS 官方 bfl.ai 子域；输出下载不携带模型凭据。轮询 429 在原任务地址退避重试，不能重新提交收费生图任务；任务取消/超时停止轮询和下载，版本事务仍再次检查取消。平台未提供远端取消契约，本地取消不能承诺远端任务停止或不计费。普通生成使用既有任务总时限，专项插件仍使用其 300 秒预算。
-- 新增原生协议的连接测试不生图：Seedream/Qwen 查询 `/models` 并核对 ID；FLUX 查询 `/credits` 验证账号。查询不可用时仅 OPTIONS 探测实际端点，明确提示只验证可达、未验证 Key / 模型权限 / 编辑能力；401/403/5xx、未列出模型或无效响应不能报告认证成功。连接结果保持双语消息码，前端不重复添加 msg. 前缀。百炼默认北京旧域名仍可用，也支持同地域工作空间专属域名；Seedream 模型 ID 可换为方舟已开通接入点。
-- `image-providers.test.mjs` 覆盖原生请求、单/多图顺序、格式/透明/输入和尺寸边界、错误与限流元数据、FLUX 轮询/取消/安全地址及只读连接检查；`native-image-api.test.mjs` 在隔离数据目录和本地 HTTP stub 下验证七型号预设/保存、生成候选、单图编辑、融合、局部编辑框外像素与输入关系、两种批量、Qwen 2.1 透明校验、失败不发布版本及取消/日志凭据隔离，均由 `npm test` 执行，不使用真实账号或模型。
+- 新增原生协议的连接测试不生图：Seedream/Qwen 查询 `/models` 并核对 ID；FLUX 查询 `/credits` 验证账号。查询不可用时仅 OPTIONS 探测实际端点，明确提示只验证可达、未验证 Key / 模型权限 / 编辑能力；401/403/5xx、未列出模型或无效响应不能报告认证成功。连接结果保持双语消息码，前端不重复添加 msg. 前缀。百炼默认北京旧域名仍可用，也支持同地域工作空间专属域名；Seedream 模型 ID 可换为方舟已开通接入点，连接测试在模型目录未列出接入点时只检查图片端点可达性。
+- `image-providers.test.mjs` 覆盖原生请求、单/多图顺序、格式/透明/输入和尺寸边界、错误与限流元数据、FLUX 轮询/取消/安全地址及只读连接检查；`native-image-api.test.mjs` 在隔离数据目录和本地 HTTP stub 下验证新旧型号预设/保存、最新版四家文生图和改图请求及输出解码、生成候选、单图编辑、融合、局部编辑框外像素与输入关系、两种批量、Qwen 2.1 透明校验、失败不发布版本及取消/日志凭据隔离，均由 `npm test` 执行，不使用真实账号或模型。
 - 视觉模型以独立的 `apiFormat` 字段选择 `anthropic_messages`、`chat_completions` 或 `responses`。该字段缺失的旧配置不会被重写：`askdiandian.com` 自动沿用 Anthropic Messages，其余配置沿用 Chat Completions；旧 `provider` 字段继续原样保留，视觉请求根据 Base URL 识别 SenseNova 专用端点，避免隐藏的旧提供商值干扰用户修改后的地址。
 - 项目工作台发起的视觉请求可携带 `visionModelId`。`visionModelOrThrow()` 优先严格解析该 ID；未携带时才沿用全局 `active_vision_model`，以兼容旧前端和其他调用方。请求的模型已删除时返回 400，不得静默切换到另一个模型。
 - `visionEndpoint()` 根据 Base URL 和 API 格式补全 `/v1/messages`、`/chat/completions` 或 `/responses`；若用户已填写完整端点则不会重复拼接。
@@ -351,6 +355,7 @@ work/                       临时工作目录（被 Git 忽略）
 | `/api/projects/:id/duplicate`、`/export` | POST / GET | 深复制项目、导出项目 ZIP |
 | `/api/projects/import` | POST | 导入项目 ZIP（base64 请求体） |
 | `/api/backup`、`/api/backup/restore` | GET / POST | 完整备份、恢复并重启服务 |
+| `/api/models/reorder` | POST | 提交同组的 `modelId`、`targetId` 和 `position`（`before` 或 `after`），移动模型并返回完整的 `modelIds` 顺序 |
 | `/api/models...` | GET / POST / PATCH / DELETE | 模型管理、默认设置、连接测试；`POST /api/models/:id/api-key` 仅供本机配置页按需回显已保存密钥 |
 | `/api/gallery` | GET / POST | 用户画廊条目列表、新增（可附 base64 配图） |
 | `/api/gallery/analyze` | POST | 视觉模型从 base64 图片提炼标题 / 提示词 / 风格提示词，可传 `visionModelId` |

@@ -1,17 +1,15 @@
 // Prefer each model's declared sizes; presets are only fallbacks for older
 // configurations. Native protocols additionally validate their pixel limits.
 import { NATIVE_IMAGE_PRESETS } from './imageModelPresets';
+import senseNovaImagePreset from '../server/sensenova-image-preset.json';
 
 export type SizeOption = { value: string; ratio: string; label: string };
 
-export const SENSENOVA_SIZES: SizeOption[] = [
-  { value: '1664x2496', ratio: '2:3', label: '竖版' },
-  { value: '2496x1664', ratio: '3:2', label: '横版' },
+const LEGACY_SENSENOVA_SIZES: SizeOption[] = [
   { value: '1760x2368', ratio: '3:4', label: '竖版' },
   { value: '2368x1760', ratio: '4:3', label: '横版' },
   { value: '1824x2272', ratio: '4:5', label: '竖版' },
   { value: '2272x1824', ratio: '5:4', label: '横版' },
-  { value: '2048x2048', ratio: '1:1', label: '方形' },
   { value: '2752x1536', ratio: '16:9', label: '横版' },
   { value: '1536x2752', ratio: '9:16', label: '竖版' },
   { value: '3072x1376', ratio: '21:9', label: '超宽' },
@@ -24,7 +22,7 @@ export const OPENAI_SIZES: SizeOption[] = [
   { value: '1024x1536', ratio: '2:3', label: '竖版' },
 ];
 
-export const DEFAULT_SENSENOVA_SIZE = '2048x2048';
+export const DEFAULT_SENSENOVA_SIZE = senseNovaImagePreset.sizes[0].value;
 export const DEFAULT_OPENAI_SIZE = '1024x1024';
 
 type ModelSizing = { provider?: string; sizeOptions?: string[] } | string | undefined;
@@ -34,14 +32,14 @@ function sizeOption(value: string): SizeOption | null {
   if (!width || !height) return null;
   const divisor = (left: number, right: number): number => right ? divisor(right, left % right) : left;
   const gcd = divisor(width, height);
-  const known = [...SENSENOVA_SIZES, ...OPENAI_SIZES].find((option) => option.value === value);
+  const known = [...senseNovaImagePreset.sizes, ...LEGACY_SENSENOVA_SIZES, ...OPENAI_SIZES].find((option) => option.value === value);
   return known || { value, ratio: `${width / gcd}:${height / gcd}`, label: '自定义' };
 }
 
 function fallbackOptions(model: ModelSizing): SizeOption[] {
   const provider = typeof model === 'string' ? model : model?.provider;
   if (provider === 'seedream' || provider === 'qwen' || provider === 'flux') return NATIVE_IMAGE_PRESETS[provider].sizes.map(sizeOption).filter((option): option is SizeOption => Boolean(option));
-  return provider === 'sensenova' ? SENSENOVA_SIZES : OPENAI_SIZES;
+  return provider === 'sensenova' ? senseNovaImagePreset.sizes : OPENAI_SIZES;
 }
 
 export function sizesForProvider(model: ModelSizing): SizeOption[] {

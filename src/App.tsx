@@ -4,7 +4,7 @@ import { useLanguage } from './i18n';
 import { HomeView } from './HomeView';
 import { ModelConfigView } from './ModelConfigView';
 import { WorkspaceView } from './WorkspaceView';
-import type { ModelConfig, Project } from './types';
+import type { ModelConfig, ModelMove, Project } from './types';
 
 type View = { name: 'home' } | { name: 'models'; backTo?: string } | { name: 'workspace'; projectId: string };
 
@@ -116,6 +116,16 @@ export default function App() {
     catch (error) { notify((error as Error).message, 'error'); }
   }
 
+  async function reorderModel(move: ModelMove) {
+    try {
+      const { modelIds } = await api.reorderModel(move);
+      const rank = new Map(modelIds.map((id, index) => [id, index]));
+      setModels(current => [...current].sort((left, right) =>
+        (rank.get(left.id) ?? modelIds.length) - (rank.get(right.id) ?? modelIds.length)));
+      notify(t('mc.orderSaved'));
+    } catch (error) { notify((error as Error).message, 'error'); }
+  }
+
   async function activateModel(id: string) {
     try { await api.activateModel(id); await refreshModels(); notify(t('app.defaultModelUpdated')); }
     catch (error) { notify((error as Error).message, 'error'); }
@@ -142,7 +152,7 @@ export default function App() {
   return (
     <>
       {view.name === 'home' && <HomeView projects={projects} loading={loading} onOpen={(projectId) => setView({ name: 'workspace', projectId })} onCreate={createProject} onDelete={deleteProject} onDuplicate={duplicateProject} onImport={importProject} onRefreshProjects={refreshProjects} onModels={() => setView({ name: 'models' })} notify={notify} />}
-      {view.name === 'models' && <ModelConfigView models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} onBack={() => view.backTo ? setView({ name: 'workspace', projectId: view.backTo }) : setView({ name: 'home' })} onSave={saveModel} onDelete={deleteModel} onActivate={activateModel} onActivateVision={activateVisionModel} onTestConfig={testModelConfig} onRevealApiKey={revealModelApiKey} />}
+      {view.name === 'models' && <ModelConfigView models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} onBack={() => view.backTo ? setView({ name: 'workspace', projectId: view.backTo }) : setView({ name: 'home' })} onSave={saveModel} onDelete={deleteModel} onReorder={reorderModel} onActivate={activateModel} onActivateVision={activateVisionModel} onTestConfig={testModelConfig} onRevealApiKey={revealModelApiKey} />}
       {view.name === 'workspace' && <WorkspaceView projectId={view.projectId} models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} onBack={() => { setView({ name: 'home' }); void refreshProjects(); }} onModels={() => setView({ name: 'models', backTo: view.projectId })} onProjectChanged={handleProjectChanged} notify={notify} />}
       {toast && <div className={`toast ${toast.kind}`} role="status"><span>{toast.kind === 'success' ? '✓' : '!'}</span>{toast.message}</div>}
     </>

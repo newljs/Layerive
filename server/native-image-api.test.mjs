@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import sharp from 'sharp';
 import { normalizeLocalImage, pixelRect } from './local-edit.mjs';
+import imageModelVariants from './image-model-variants.json' with { type: 'json' };
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, timeout = 15000) {
@@ -39,6 +40,7 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
   const source = await solid(80, 64, '#123456');
   const reference = await solid(64, 80, '#abcdef');
   const generated = await solid(96, 96, '#44bb55');
+  const generatedJpeg = await sharp(generated).jpeg().toBuffer();
   const alpha = await sharp(await solid(80, 64, { r: 0, g: 0, b: 0, alpha: 0 })).composite([{ input: await solid(40, 64, '#44bb55'), left: 0, top: 0 }]).png().toBuffer();
   const calls = [];
   const jobs = new Map();
@@ -48,9 +50,13 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const data = Buffer.concat(chunks).toString();
-      const body = data ? JSON.parse(data) : null;
+      const contentType = req.headers['content-type'] || '';
+      const body = contentType.startsWith('multipart/form-data')
+        ? await new Response(Buffer.concat(chunks), { headers: { 'Content-Type': contentType } }).formData()
+        : data ? JSON.parse(data) : null;
       calls.push({ url: req.url, method: req.method, headers: req.headers, body });
       res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'OPTIONS' && req.url === '/v1/images/generations') { res.writeHead(405); res.end('{}'); return; }
       if (req.url.startsWith('/output/')) {
         res.setHeader('Content-Type', 'image/png'); res.end(req.url.includes('alpha') ? alpha : generated); return;
       }
@@ -66,17 +72,23 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
         if (behavior === 'pending') { res.end(JSON.stringify({ status: 'Pending' })); return; }
         res.end(JSON.stringify({ status: behavior === 'moderated' ? 'Content Moderated' : 'Ready', result: { sample: `${stubBase}/output/${job?.alpha ? 'alpha' : 'opaque'}` } })); return;
       }
-      if (req.url === '/v1/images/generations' || req.url === '/v1/flux-2-pro') {
+      if (req.url === '/v1/interactions') {
+        res.end(JSON.stringify({ steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/jpeg', data: generatedJpeg.toString('base64') }] }] })); return;
+      }
+      if (req.url === '/v1/images/edits') {
+        res.end(JSON.stringify({ data: [{ b64_json: generated.toString('base64') }] })); return;
+      }
+      if (req.url === '/v1/images/generations' || req.url.startsWith('/v1/flux-')) {
         if (behavior === 'reject') { res.writeHead(400); res.end(JSON.stringify({ error: { message: 'Fixture dual image rejected' } })); return; }
         if (behavior === 'slow') { res.setTimeout(10000, () => res.end('{}')); return; }
-        if (req.url.endsWith('/flux-2-pro')) {
+        if (req.url.startsWith('/v1/flux-')) {
           const id = String(jobs.size + 1);
           jobs.set(`/v1/poll/${id}`, {});
           res.end(JSON.stringify({ id, polling_url: `${stubBase}/v1/poll/${id}` })); return;
         }
         const transparent = body.prompt.includes('真实 Alpha');
         const count = body.model.startsWith('qwen') ? body.n : 1;
-        res.end(JSON.stringify({ data: Array.from({ length: count }, () => body.model.startsWith('qwen') ? { url: `${stubBase}/output/${transparent ? 'alpha' : 'opaque'}` } : { b64_json: generated.toString('base64') }) })); return;
+        res.end(JSON.stringify({ data: Array.from({ length: count }, () => body.model.startsWith('qwen') ? { url: `${stubBase}/output/${transparent ? 'alpha' : 'opaque'}` } : { b64_json: (body.background === 'transparent' ? alpha : generated).toString('base64') }) })); return;
       }
       res.writeHead(404); res.end('{}');
     } catch (error) { res.writeHead(500); res.end(JSON.stringify({ error: { message: error.message } })); }
@@ -232,4 +244,117 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
     assert.equal(calls.length, afterCancel, 'cancel must stop provider requests');
     assert.equal((await request(`/projects/${fixture.id}`)).versions.length, before);
   }
+
+  await t.test('updated OpenAI, Gemini, Seedream and FLUX presets generate and edit through the saved model', async () => {
+    const expected = {
+      openai: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2'],
+      gemini: ['gemini-nano-banana-2.1', 'gemini-3-pro-image'],
+      seedream: ['doubao-seedream-5-5-261028', 'ep-seedream55'],
+      flux: ['flux-3-image', 'flux-3-image-klein'],
+    };
+    for (const [provider, ids] of Object.entries(expected)) {
+      for (const [index, id] of ids.entries()) {
+        const endpoint = id === 'ep-seedream55';
+        if (!endpoint && id !== 'gpt-image-2') assert.equal(imageModelVariants[provider][index].id, id);
+        const size = endpoint ? '3840x2160' : provider === 'seedream' ? '2048x2048'
+          : provider === 'gemini' ? '1264x848' : '1024x1024';
+        const { model } = await request('/models', { name: id, type: 'image', provider, ...(index ? { model: id } : {}),
+          ...(endpoint ? { seedreamEndpointVersion: '5.5' } : {}),
+          baseUrl: `${stubBase}/v1`, apiKey: 'fixture-key', capabilities: ['text_to_image', 'edit_prompt'], sizeOptions: [size],
+        }, 201);
+        assert.equal(model.model, id);
+        if (endpoint) {
+          assert.equal(model.seedreamEndpointVersion, '5.5');
+          assert.equal(model.transparentBackground, true);
+          const models = (await request('/models')).models;
+          assert.equal(models.find(item => item.id === model.id).seedreamEndpointVersion, '5.5');
+          const check = await request(`/models/${model.id}/test`, {});
+          assert.equal(check.code, 'msg.testNativeEndpointOk');
+        }
+        const fixture = await projectFixture();
+        for (const edit of [false, true]) {
+          const before = calls.length;
+          const format = provider === 'flux' ? 'webp' : provider === 'gemini' && edit ? 'jpeg' : 'png';
+          const task = await request(`/projects/${fixture.id}/generate`, { modelId: model.id, prompt: 'Fixture image',
+            ...(edit ? { inputImageId: fixture.imageId } : {}),
+            params: { size, count: 1, quality: 'medium', outputFormat: format, transparent: provider === 'seedream' },
+          }, 202);
+          const completed = await finished(fixture.id, task.taskId);
+          assert.equal(completed.status, 'success', completed.error);
+          const call = calls.slice(before).find(call => call.method === 'POST');
+          const body = call.body;
+          if (provider === 'openai') {
+            assert.equal(call.url, `/v1/images/${edit ? 'edits' : 'generations'}`);
+            assert.equal(call.headers.authorization, 'Bearer fixture-key');
+            if (edit) {
+              assert.equal(body.get('model'), id);
+              assert.equal(body.get('quality'), id === 'gpt-image-2' ? null : 'medium');
+              assert.deepEqual(Buffer.from(await body.get('image').arrayBuffer()), source);
+            } else {
+              assert.equal(body.model, id);
+              assert.equal(body.quality, 'medium');
+              assert.ok(!Object.hasOwn(body, 'response_format'));
+            }
+          } else if (provider === 'gemini') {
+            assert.equal(call.url, '/v1/interactions');
+            assert.equal(call.headers['api-revision'], '2026-05-20');
+            assert.equal(call.headers['x-goog-api-key'], 'fixture-key');
+            assert.equal(body.model, id);
+            assert.deepEqual(body.response_format, { type: 'image', aspect_ratio: '3:2', image_size: '1K', ...(edit ? { mime_type: 'image/jpeg' } : {}) });
+            if (edit) assert.deepEqual(Buffer.from(body.input[1].data, 'base64'), source);
+            else assert.equal(typeof body.input, 'string');
+          } else if (provider === 'seedream') {
+            assert.equal(call.url, '/v1/images/generations');
+            assert.equal(body.model, id);
+            assert.equal(body.size, size);
+            assert.equal(body.background, 'transparent');
+            assert.equal(body.output_format, 'png');
+            assert.equal(body.response_format, 'b64_json');
+            if (edit) assert.deepEqual(Buffer.from(body.image.split(',')[1], 'base64'), source);
+            else assert.ok(!Object.hasOwn(body, 'image'));
+          } else {
+            assert.equal(call.url, `/v1/${id}`);
+            assert.equal(call.headers['x-key'], 'fixture-key');
+            assert.equal(body.width, 1024);
+            assert.equal(body.height, 1024);
+            assert.ok(!Object.hasOwn(body, 'input_image') && !Object.hasOwn(body, 'disable_pup'));
+            assert.equal(body.output_format, index ? 'png' : undefined);
+            if (edit) assert.deepEqual(body.images.map(image => Buffer.from(image, 'base64')), [source]);
+            else assert.ok(!Object.hasOwn(body, 'images'));
+          }
+          const bundle = await request(`/projects/${fixture.id}`);
+          const version = bundle.versions.find(version => version.operation === (edit ? 'edit_prompt' : 'text_to_image'));
+          assert.equal(version.outputs[0].mimeType, `image/${format}`);
+          const bytes = Buffer.from(await (await fetch(base + version.outputs[0].url)).arrayBuffer());
+          const metadata = await sharp(bytes).metadata();
+          assert.equal(metadata.format, format);
+          if (provider === 'seedream') assert.equal(metadata.hasAlpha, true);
+        }
+      }
+    }
+    const { model: unknownEndpoint } = await request('/models', {
+      name: 'Unspecified endpoint', model: 'ep-legacy', provider: 'seedream', baseUrl: `${stubBase}/v1`, transparentBackground: true,
+    }, 201);
+    assert.equal(unknownEndpoint.seedreamEndpointVersion, undefined);
+    assert.equal(unknownEndpoint.transparentBackground, false);
+
+    const { model: flux } = await request('/models', {
+      name: 'FLUX ratio limits', provider: 'flux', baseUrl: `${stubBase}/v1`, apiKey: 'fixture-key',
+      capabilities: ['text_to_image', 'edit_prompt'], sizeOptions: ['3072x256', '2048x256'],
+    }, 201);
+    const fixture = await projectFixture();
+    const before = calls.length;
+    const invalid = await request(`/projects/${fixture.id}/generate`, {
+      modelId: flux.id, prompt: 'Invalid fixture', params: { size: '3072x256' },
+    }, 202);
+    const rejected = await finished(fixture.id, invalid.taskId);
+    assert.equal(rejected.status, 'failed');
+    assert.equal(rejected.errorCode, 'model.invalidImageSize');
+    assert.equal(calls.length, before);
+    const valid = await request(`/projects/${fixture.id}/generate`, {
+      modelId: flux.id, prompt: 'Boundary fixture', inputImageId: fixture.imageId, params: { size: '2048x256' },
+    }, 202);
+    assert.equal((await finished(fixture.id, valid.taskId)).status, 'success');
+    assert.equal(calls[before].body.width / calls[before].body.height, 8);
+  });
 });

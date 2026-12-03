@@ -1,6 +1,8 @@
 // Native image protocols. The host supplies ordered in-memory inputs and the
 // same AbortSignal used by planning, retries and version publication.
 import { setTimeout as delay } from 'node:timers/promises';
+import sharp from 'sharp';
+import { isSeedream55 } from './seedream-model.mjs';
 
 function failure(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
@@ -24,18 +26,24 @@ async function jsonRequest(url, options) {
   return payload;
 }
 
-function dimensions(size, protocol) {
+function dimensions(size, protocol, { model, seedream55, hasInputs } = {}) {
   const match = /^(\d{2,4})x(\d{2,4})$/.exec(size || '');
   const width = Number(match?.[1]), height = Number(match?.[2]);
   const pixels = width * height;
   const valid = protocol === 'seedream_images'
-    ? pixels >= 921600 && pixels <= 4624220 && Math.max(width / height, height / width) <= 16
+    ? pixels >= 921600 && pixels <= (seedream55 ? 8294400 : 4624220) && Math.max(width / height, height / width) <= 16
     : protocol === 'qwen_images'
     ? pixels >= 512 * 512 && pixels <= 2048 * 2048 && Math.max(width / height, height / width) <= 8
+    : isFlux3(model)
+    ? width >= (model === 'flux-3-image' ? 256 : 64) && height >= (model === 'flux-3-image' ? 256 : 64)
+      && width <= 6256 && height <= 6256 && pixels <= (model === 'flux-3-image' && hasInputs ? 4194304 : 16822272)
+      && (model !== 'flux-3-image' || Math.max(width / height, height / width) <= 8)
     : width >= 64 && height >= 64 && width % 16 === 0 && height % 16 === 0 && pixels <= 4 * 1024 * 1024;
   if (!match || !valid) throw failure('model.invalidImageSize', '所选尺寸不符合该图片协议的像素或比例限制');
   return { width, height };
 }
+
+function isFlux3(model) { return model === 'flux-3-image' || model === 'flux-3-image-klein'; }
 
 function dataUrl(input) { return `data:${input.mimeType};base64,${input.bytes.toString('base64')}`; }
 
@@ -73,12 +81,14 @@ async function imageOutputs(payload, fallbackMime, signal) {
 
 export async function callSeedream(model, prompt, params, inputs, signal) {
   checkInputs(inputs, 10);
-  dimensions(params.size, 'seedream_images');
-  if (params.transparent) throw failure('model.transparentUnsupported', '该模型不支持本项目的透明背景生成或去背景');
-  const format = params.outputFormat === 'jpeg' ? 'jpeg' : 'png';
+  const supportsRgba = isSeedream55(model.model, model.seedreamEndpointVersion);
+  dimensions(params.size, 'seedream_images', { seedream55: supportsRgba });
+  if (params.transparent && !supportsRgba) throw failure('model.transparentUnsupported', '该模型不支持本项目的透明背景生成或去背景');
+  const format = !params.transparent && params.outputFormat === 'jpeg' ? 'jpeg' : 'png';
   const payload = await jsonRequest(`${model.baseUrl}/images/generations`, {
     method: 'POST', headers: { ...authHeaders(model), 'Content-Type': 'application/json' }, signal,
     body: JSON.stringify({ model: model.model, prompt, size: params.size, output_format: format, response_format: 'b64_json', watermark: false,
+      ...(supportsRgba ? { background: params.transparent ? 'transparent' : 'opaque' } : {}),
       ...(inputs.length ? { image: inputs.length === 1 ? dataUrl(inputs[0]) : inputs.map(dataUrl) } : {}),
     }),
   });
@@ -114,12 +124,20 @@ function pollingUrl(value, baseUrl) {
 }
 
 export async function callFlux(model, prompt, params, inputs, signal) {
-  checkInputs(inputs, 8);
-  const { width, height } = dimensions(params.size, 'bfl_flux');
+  const flux3 = isFlux3(model.model);
+  checkInputs(inputs, flux3 ? 10 : 8);
+  const { width, height } = dimensions(params.size, 'bfl_flux', { model: model.model, hasInputs: Boolean(inputs.length) });
   if (params.transparent) throw failure('model.transparentUnsupported', '该模型不支持本项目的透明背景生成或去背景');
   const format = ['png', 'jpeg', 'webp'].includes(params.outputFormat) ? params.outputFormat : 'png';
-  const body = { prompt, width, height, output_format: format, disable_pup: Boolean(inputs.length) };
-  inputs.forEach((input, index) => { body[index === 0 ? 'input_image' : `input_image_${index + 1}`] = input.bytes.toString('base64'); });
+  const body = { prompt, width, height };
+  if (flux3) {
+    if (inputs.length) body.images = inputs.map(input => input.bytes.toString('base64'));
+    if (model.model === 'flux-3-image-klein') body.output_format = format === 'jpeg' ? 'jpeg' : 'png';
+  } else {
+    body.output_format = format;
+    body.disable_pup = Boolean(inputs.length);
+    inputs.forEach((input, index) => { body[index === 0 ? 'input_image' : `input_image_${index + 1}`] = input.bytes.toString('base64'); });
+  }
   const submitted = await jsonRequest(`${model.baseUrl}/${encodeURIComponent(model.model)}`, {
     method: 'POST', headers: { ...authHeaders(model, 'bfl_flux'), 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
@@ -137,7 +155,14 @@ export async function callFlux(model, prompt, params, inputs, signal) {
     }
     if (result.status === 'Ready') {
       if (typeof result.result?.sample !== 'string') throw failure('model.invalidImageResponse', '模型未返回有效的图片响应');
-      return [await downloadImage(result.result.sample, `image/${format}`, signal)];
+      const output = await downloadImage(result.result.sample, `image/${format}`, signal);
+      if (!flux3) return [output];
+      // The full FLUX 3 endpoint does not accept output_format; honor the picker locally.
+      const image = sharp(output.bytes);
+      const metadata = await image.metadata();
+      const bytes = metadata.format === format ? output.bytes : await image.toFormat(format).toBuffer();
+      signal.throwIfAborted();
+      return [{ bytes, mimeType: `image/${format}` }];
     }
     if (['Pending', 'Reasoning', 'Generating'].includes(result.status)) continue;
     if (['Request Moderated', 'Content Moderated'].includes(result.status)) throw failure('model.safety', '模型平台安全审核未通过，请调整图片或提示词后重试');
@@ -153,11 +178,13 @@ export async function testNativeImageConnection(model, protocol, signal) {
   const response = await fetch(endpoint, { headers, signal, redirect: 'error' });
   const payload = await response.json().catch(() => null);
   if (response.ok && protocol === 'bfl_flux' && Number.isFinite(payload?.credits)) return { code: 'msg.testFluxOk', message: 'BFL 账户认证成功；具体模型权限和编辑能力需通过实际任务验证' };
-  if (response.ok && protocol !== 'bfl_flux' && Array.isArray(payload?.data)) {
-    if (!payload.data.some(item => item.id === model.model)) throw failure('model.nativeModelNotFound', '服务未返回该模型，请核对模型名称和地域', { status: 502 });
-    return { code: 'msg.testNativeModelOk', message: '服务已连接并返回该模型；生成和编辑能力需通过实际任务验证' };
+  const modelList = response.ok && protocol !== 'bfl_flux' && Array.isArray(payload?.data);
+  const usesArkEndpoint = protocol === 'seedream_images' && /^ep-/i.test(model.model);
+  if (modelList) {
+    if (payload.data.some(item => item.id === model.model)) return { code: 'msg.testNativeModelOk', message: '服务已连接并返回该模型；生成和编辑能力需通过实际任务验证' };
+    if (!usesArkEndpoint) throw failure('model.nativeModelNotFound', '服务未返回该模型，请核对模型名称和地域', { status: 502 });
   }
-  if (response.status === 404 || response.status === 405) {
+  if (response.status === 404 || response.status === 405 || (modelList && usesArkEndpoint)) {
     const path = protocol === 'bfl_flux' ? encodeURIComponent(model.model) : 'images/generations';
     const probe = await fetch(`${model.baseUrl}/${path}`, { method: 'OPTIONS', headers, signal, redirect: 'error' });
     if (probe.ok || probe.status === 405) return { code: 'msg.testNativeEndpointOk', message: '图片端点可达；此检查未验证 API Key、模型权限或编辑能力，请通过实际任务验证' };

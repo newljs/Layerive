@@ -3,6 +3,7 @@ import { pluginSnapshot, pluginSupportsModel, preparePlugin, processPluginOutput
 import { createPluginHost } from './plugins/host.mjs';
 import { fetchVisionJson } from './vision-request.mjs';
 import { callSeedream, callQwen, callFlux, testNativeImageConnection } from './image-providers.mjs';
+import imageModelVariants from './image-model-variants.json' with { type: 'json' };
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFile, writeFile, readdir } from 'node:fs/promises';
@@ -13,7 +14,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { APP_ROOT, CONFIG_ROOT, DATA_ROOT, db, closeDatabase, ensureProjectDirs, GALLERY_ROOT, imageDto, now, parseJson, PROJECTS_ROOT, projectDto, uid } from './db.mjs';
 import { makeDemoPng, makeThumbnailPng, readImageDimensions } from './png.mjs';
-import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVisionEndpoint, isSenseNovaTokenChatEndpoint, normalizeBaseUrl, publicModel, readModels, removeModel, upsertModel, visionApiFormat, visionEndpoint, writeModels } from './models.mjs';
+import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVisionEndpoint, isSenseNovaTokenChatEndpoint, normalizeBaseUrl, publicModel, readModels, removeModel, reorderModel, SENSENOVA_IMAGE_SIZES, upsertModel, visionApiFormat, visionEndpoint, writeModels } from './models.mjs';
 import { createZip, readZip } from './zip.mjs';
 import { normalizeLocalImage, normalizeSenseNovaInput, preserveOutsideRegion, preserveOutsideRegions, referenceBytes, validateRect } from './local-edit.mjs';
 
@@ -378,10 +379,7 @@ function bundle(projectId) {
   return { project: projectDto(projectRow), messages, versions, images };
 }
 
-// SenseNova official 2K sizes are offered in the workspace picker; the picker
-// defaults to 2048x2048. Legacy projects may still carry older arbitrary sizes
-// in their drafts, so keep accepting any well-formed WxH here and let the
-// model provider validate the exact set it supports.
+// Accept arbitrary well-formed WxH canvas values for legacy project drafts.
 function parseSize(size) {
   const match = String(size || '2048x2048').match(/^(\d{2,4})x(\d{2,4})$/);
   const width = Math.min(4096, Math.max(256, Number(match?.[1] || 2048)));
@@ -389,11 +387,12 @@ function parseSize(size) {
   return { width, height };
 }
 
-function normalizeImageQuality(value) {
+function normalizeImageQuality(value, extended = false) {
   const quality = String(value || '').trim().toLowerCase();
   // Older configurations used `standard`; GPT Image 2-compatible services
   // accept only the four values below, where `auto` is the matching default.
   if (quality === 'standard' || !quality) return 'auto';
+  if (extended && ['xhigh', 'max'].includes(quality)) return quality;
   return ['auto', 'low', 'medium', 'high'].includes(quality) ? quality : 'auto';
 }
 
@@ -419,7 +418,7 @@ function requestedImageCount(params) {
 
 function imageOptions(model) {
   const fallbackSizes = model.provider === 'sensenova'
-    ? ['1664x2496', '2496x1664', '1760x2368', '2368x1760', '1824x2272', '2272x1824', '2048x2048', '2752x1536', '1536x2752', '3072x1376', '1344x3136']
+    ? SENSENOVA_IMAGE_SIZES
     : ['1024x1024', '1536x1024', '1024x1536'];
   const sizes = Array.isArray(model.sizeOptions) ? model.sizeOptions.filter((item) => /^\d{2,4}x\d{2,4}$/.test(String(item))) : [];
   const formats = Array.isArray(model.outputFormats) ? model.outputFormats.filter((item) => ['png', 'jpeg', 'webp'].includes(item)) : [];
@@ -455,6 +454,8 @@ async function callOpenAi(model, prompt, params, inputImage, signal) {
   const headers = bearerHeaders(model);
   let requestBody;
   const isSenseNova = isSenseNovaImageModel(model);
+  const isImage26 = imageModelVariants.openai.some(({ id }) => id === model.model);
+  const usesNativeBase64 = /^gpt-image-\d/i.test(model.model) || model.model === 'chatgpt-image-latest';
   // OpenAI-only knobs: output format (png/jpeg/webp) and transparent background.
   // Transparent backgrounds require a lossless format, so jpeg forces opaque.
   const outputFormat = ['png', 'jpeg', 'webp'].includes(String(params.outputFormat)) ? String(params.outputFormat) : 'png';
@@ -477,6 +478,7 @@ async function callOpenAi(model, prompt, params, inputImage, signal) {
     }
     form.append('output_format', outputFormat);
     form.append('background', background);
+    if (isImage26) form.append('quality', normalizeImageQuality(params.quality, true));
     requestBody = form;
   } else if (isSenseNova) {
     headers['Content-Type'] = 'application/json';
@@ -485,7 +487,8 @@ async function callOpenAi(model, prompt, params, inputImage, signal) {
     requestBody = JSON.stringify({ model: model.model, prompt, n: 1, size, watermark: false, response_format: 'b64_json', output_format: 'png', prompt_extend: true });
   } else {
     headers['Content-Type'] = 'application/json';
-    requestBody = JSON.stringify({ model: model.model, prompt, n: count, size, quality: normalizeImageQuality(params.quality), response_format: 'b64_json', output_format: outputFormat, background });
+    requestBody = JSON.stringify({ model: model.model, prompt, n: count, size, quality: normalizeImageQuality(params.quality, isImage26),
+      ...(!usesNativeBase64 ? { response_format: 'b64_json' } : {}), output_format: outputFormat, background });
   }
   const response = await fetch(`${model.baseUrl}/${endpoint}`, { method: 'POST', headers, body: requestBody, signal });
   const payload = await response.json().catch(() => ({}));
@@ -515,20 +518,39 @@ function outputMimeType(outputFormat) {
   return outputFormat === 'jpeg' ? 'image/jpeg' : outputFormat === 'webp' ? 'image/webp' : 'image/png';
 }
 
+function geminiAspectRatio(width, height, model) {
+  const ratios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+  if (['gemini-nano-banana-2.1', 'gemini-3.1-flash-image'].includes(model)) ratios.push('1:4', '4:1', '1:8', '8:1');
+  const distance = (ratio) => {
+    const [x, y] = ratio.split(':').map(Number);
+    return Math.abs(Math.log((x / y) / (width / height)));
+  };
+  return ratios.reduce((best, ratio) => distance(ratio) < distance(best) ? ratio : best);
+}
+
 async function callGemini(model, prompt, params, inputImage, signal) {
   const outputFormat = ['png', 'jpeg'].includes(String(params.outputFormat)) ? String(params.outputFormat) : 'png';
+  const revisedApi = imageModelVariants.gemini.some(({ id }) => id === model.model);
+  const baseUrl = normalizeBaseUrl(model.baseUrl);
+  const officialFormat = revisedApi || new URL(baseUrl).hostname === 'generativelanguage.googleapis.com';
+  const [width, height] = (params.size || '1024x1024').split('x').map(Number);
+  const scale = Math.sqrt(width * height);
+  const imageSize = scale < 1536 ? '1K' : scale < 3072 ? '2K' : '4K';
   const input = inputImage
     ? [{ type: 'text', text: prompt }, ...await Promise.all(providerInputs(inputImage).map(async (image) => ({ type: 'image', mime_type: image.mime_type, data: (await providerInputBytes(image)).toString('base64') })))]
     : prompt;
-  const response = await fetch(`${normalizeBaseUrl(model.baseUrl)}/interactions`, {
+  const response = await fetch(`${baseUrl}/interactions`, {
     method: 'POST',
-    headers: { 'x-goog-api-key': model.apiKey, 'Content-Type': 'application/json' },
+    headers: { 'x-goog-api-key': model.apiKey, 'Content-Type': 'application/json', ...(revisedApi ? { 'Api-Revision': '2026-05-20' } : {}) },
     body: JSON.stringify({
       model: model.model,
       input,
       // Nano Banana creates one native image per interaction. The workbench
       // maps its existing size picker to the provider's aspect-ratio field.
-      response_format: { type: 'image', mime_type: outputMimeType(outputFormat), aspect_ratio: aspectRatioForSize(params.size) },
+      response_format: { type: 'image',
+        ...(!officialFormat || outputFormat === 'jpeg' ? { mime_type: outputMimeType(outputFormat) } : {}),
+        aspect_ratio: officialFormat ? geminiAspectRatio(width, height, model.model) : aspectRatioForSize(params.size),
+        ...(revisedApi ? { image_size: imageSize } : {}) },
     }),
     signal,
   });
@@ -537,7 +559,14 @@ async function callGemini(model, prompt, params, inputImage, signal) {
   const imageBlocks = [payload.output_image, ...(Array.isArray(payload.output_images) ? payload.output_images : []), ...(Array.isArray(payload.steps) ? payload.steps.flatMap((step) => Array.isArray(step.content) ? step.content.filter((item) => item?.type === 'image') : []) : [])].filter(Boolean);
   const outputs = imageBlocks.map((item) => item?.data ? ({ bytes: Buffer.from(item.data, 'base64'), mimeType: item.mime_type || item.mimeType || outputMimeType(outputFormat) }) : null).filter(Boolean);
   if (!outputs.length) throw new Error('Gemini 没有返回图片，请确认所选模型支持 Nano Banana 图片生成');
-  return outputs;
+  if (!officialFormat) return outputs;
+  return Promise.all(outputs.map(async ({ bytes }) => {
+    const image = sharp(bytes);
+    const { format } = await image.metadata();
+    const encoded = format === outputFormat ? bytes : await image.toFormat(outputFormat).toBuffer();
+    signal.throwIfAborted();
+    return { bytes: encoded, mimeType: outputMimeType(outputFormat) };
+  }));
 }
 
 async function callGrok(model, prompt, params, inputImage, signal) {
@@ -1163,14 +1192,15 @@ function startGeneration(projectId, input, { plugin = null } = {}) {
   const requestedInputImageId = String(input.inputImageId || '').trim();
   let inputImage = requestedInputImageId ? imageOrThrow(projectId, requestedInputImageId) : null;
   if (!prompt && !inputImage) throw httpError(400, 'generate.requireInput', '请输入创作描述或选择输入图片');
+  const providerCapability = inputImage ? 'edit_prompt' : 'text_to_image';
+  const operation = !input.operation || input.operation === 'auto' ? providerCapability : input.operation;
+  const operationCapability = operation === 'image_to_image' ? 'edit_prompt' : operation;
+  const supported = plugin ? pluginSupportsModel(plugin.definition, model)
+    : model.capabilities.includes(operationCapability) && model.capabilities.includes(providerCapability);
+  if (!supported) throw httpError(400, 'model.unsupportedOperation', '当前模型不支持这个操作');
   // An uploaded source picture being edited for the first time gets an
   // initial version so the original image is kept in the version history.
   if (inputImage) inputImage = ensureUploadVersion(projectId, inputImage);
-  const operation = input.operation === 'auto' ? (inputImage ? 'edit_prompt' : 'text_to_image') : input.operation || (inputImage ? 'edit_prompt' : 'text_to_image');
-  const operationPlugin = imagePlugins.forOperation(operation);
-  if (operationPlugin ? !pluginSupportsModel(operationPlugin, model) : !model.capabilities.includes(operation) && !(['image_to_image'].includes(operation) && model.capabilities.includes('edit_prompt'))) {
-    throw httpError(400, 'model.unsupportedOperation', '当前模型不支持这个操作');
-  }
   const params = normalizeGenerationParams(model, input.params);
   // Only the general /generate route opts into automatic multi-image intent
   // planning. Specialized edit operations keep their existing batch meaning.
@@ -2721,6 +2751,7 @@ const server = http.createServer(async (req, res) => {
     if (galleryIdMatch && req.method === 'PATCH') return json(res, 200, { entry: galleryDto(await upsertGalleryEntry(await body(req, 32 * 1024 * 1024), galleryIdMatch[1])) });
     if (galleryIdMatch && req.method === 'DELETE') return json(res, 200, deleteGalleryEntry(galleryIdMatch[1]));
     if (pathname === '/api/models' && req.method === 'POST') return json(res, 201, { model: upsertModel(await body(req)) });
+    if (pathname === '/api/models/reorder' && req.method === 'POST') return json(res, 200, reorderModel(await body(req)));
     if (pathname === '/api/models/test-config' && req.method === 'POST') {
       const candidate = await body(req);
       if (candidate.apiKey === '••••••••' && candidate.id) {

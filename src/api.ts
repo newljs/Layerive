@@ -1,5 +1,5 @@
 import { imagePluginForOperation } from './plugins/catalog';
-import type { ImagePluginManifest } from './types';
+import type { ImagePluginManifest, ModelMove } from './types';
 import { tf } from './i18n';
 import type { BatchEditProgress, BatchEditResult, CleanupMode, ExtractionMode, FusionMode, GenerateResult, GenerationTask, GalleryEntryItem, LocalEditReference, ModelConfig, ModelExecutionLog, ModelsPayload, Project, ProjectBundle, ProjectImage, TextSegment } from './types';
 
@@ -114,6 +114,7 @@ export const api = {
   addGalleryFromProject: (input: { projectId: string; imageId: string; visionModelId?: string }) =>
     request<{ entry: GalleryEntryItem }>('/api/gallery/from-image', { method: 'POST', body: JSON.stringify(input) }),
   models: () => request<ModelsPayload>('/api/models'),
+  reorderModel: (move: ModelMove) => request<{ modelIds: string[] }>('/api/models/reorder', { method: 'POST', body: JSON.stringify(move) }),
   createModel: (input: Partial<ModelConfig>) => request<{ model: ModelConfig }>('/api/models', { method: 'POST', body: JSON.stringify(input) }),
   updateModel: (id: string, input: Partial<ModelConfig>) => request<{ model: ModelConfig }>(`/api/models/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
   revealModelApiKey: (id: string) => request<{ apiKey: string }>(`/api/models/${id}/api-key`, { method: 'POST' }),

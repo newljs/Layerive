@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { Icon } from './Icon';
 import { useConfirm } from './ConfirmDialog';
 import { LanguageToggle, useLanguage } from './i18n';
 import { useTheme } from './theme';
-import type { ModelConfig } from './types';
-import { nativeImagePreset, supportsTransparentProtocol } from './imageModelPresets';
+import type { ModelConfig, ModelMove } from './types';
+import { nativeImagePreset, recommendedImageModels, supportsTransparentProtocol } from './imageModelPresets';
+import senseNovaImagePreset from '../server/sensenova-image-preset.json';
 
 type Props = {
   models: ModelConfig[];
@@ -13,6 +14,7 @@ type Props = {
   onBack: () => void;
   onSave: (model: Partial<ModelConfig>, id?: string) => Promise<ModelConfig | undefined>;
   onDelete: (id: string) => Promise<void>;
+  onReorder: (move: ModelMove) => Promise<void>;
   onActivate: (id: string) => Promise<void>;
   onActivateVision: (id: string) => Promise<void>;
   onTestConfig: (model: Partial<ModelConfig>) => Promise<string>;
@@ -25,6 +27,22 @@ const openAiUrl = 'https://api.openai.com/v1';
 const geminiUrl = 'https://generativelanguage.googleapis.com/v1beta';
 const grokUrl = 'https://api.x.ai/v1';
 const defaultVisionApiFormat: NonNullable<ModelConfig['apiFormat']> = 'chat_completions';
+const imageCapabilities = ['text_to_image', 'edit_prompt'] as const;
+
+type ModelDrag = { modelId: string; handle: HTMLButtonElement; group: HTMLElement; pointerId: number; startY: number; x: number; y: number };
+
+function modelDropTarget(drag: ModelDrag): ModelMove | null {
+  const bounds = drag.group.getBoundingClientRect();
+  if (drag.x < bounds.left || drag.x > bounds.right || drag.y < bounds.top || drag.y > bounds.bottom) return null;
+  const rows = [...drag.group.querySelectorAll<HTMLElement>('[data-model-id]')]
+    .filter(row => row.dataset.modelId !== drag.modelId);
+  const following = rows.find(row => {
+    const bounds = row.getBoundingClientRect();
+    return drag.y < bounds.top + bounds.height / 2;
+  });
+  const targetId = (following || rows.at(-1))?.dataset.modelId;
+  return targetId ? { modelId: drag.modelId, targetId, position: following ? 'before' : 'after' } : null;
+}
 
 function providerBaseUrl(type: ModelConfig['type'], provider: ModelConfig['provider']) {
   const native = nativeImagePreset(provider);
@@ -47,9 +65,9 @@ function imageFormatForProvider(provider: ModelConfig['provider']): NonNullable<
 
 function imageOptionsForPreset(provider: ModelConfig['provider']) {
   const native = nativeImagePreset(provider);
-  if (native) return { sizeOptions: [...native.sizes], outputFormats: native.formats, transparentBackground: false, maxCount: 4 };
+  if (native) return { sizeOptions: [...native.sizes], outputFormats: native.formats, transparentBackground: supportsTransparentProtocol(native.protocol, native.models[0].id), maxCount: 4 };
   if (provider === 'local') return { sizeOptions: ['1024x1024'], outputFormats: ['png'] as const, transparentBackground: false, maxCount: 1 };
-  if (provider === 'sensenova') return { sizeOptions: ['1664x2496', '2496x1664', '1760x2368', '2368x1760', '1824x2272', '2272x1824', '2048x2048', '2752x1536', '1536x2752', '3072x1376', '1344x3136'], outputFormats: ['png'] as const, transparentBackground: false, maxCount: 4 };
+  if (provider === 'sensenova') return { sizeOptions: senseNovaImagePreset.sizes.map(({ value }) => value), outputFormats: ['png'] as const, transparentBackground: false, maxCount: 4 };
   if (provider === 'gemini') return { sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png', 'jpeg'] as const, transparentBackground: false, maxCount: 1 };
   if (provider === 'grok') return { sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['jpeg'] as const, transparentBackground: false, maxCount: 4 };
   if (provider === 'custom') return { sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png'] as const, transparentBackground: false, maxCount: 1 };
@@ -63,16 +81,15 @@ function outputFormatsForProtocol(format: NonNullable<ModelConfig['imageApiForma
 function blankFor(type: ModelConfig['type'] = 'image'): ModelConfig {
   return type === 'vision'
     ? { id: '', name: '', type, provider: 'openai', apiFormat: defaultVisionApiFormat, baseUrl: openAiUrl, apiKey: '', model: 'gpt-4.1-mini', capabilities: ['image_understanding'], defaultParams: {} }
-    : { id: '', name: '', type, provider: 'openai', imageApiFormat: 'openai_images', baseUrl: openAiUrl, apiKey: '', model: 'gpt-image-2', capabilities: ['text_to_image', 'image_to_image', 'edit_prompt'], defaultParams: { size: '1024x1024', count: 1, quality: 'auto' }, sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png', 'jpeg', 'webp'], transparentBackground: true, maxCount: 4 };
+    : { id: '', name: '', type, provider: 'openai', imageApiFormat: 'openai_images', baseUrl: openAiUrl, apiKey: '', model: defaultModel(type, 'openai'), capabilities: [...imageCapabilities], defaultParams: { size: '1024x1024', count: 1, quality: 'auto' }, sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png', 'jpeg', 'webp'], transparentBackground: true, maxCount: 4 };
 }
 
 function defaultModel(type: ModelConfig['type'], provider: ModelConfig['provider']) {
-  const native = nativeImagePreset(provider);
-  if (type === 'image' && native) return native.models[0].id;
+  const recommended = type === 'image' ? recommendedImageModels(provider) : undefined;
+  if (recommended?.length) return recommended[0].id;
   if (provider === 'local') return '';
   if (type === 'vision') return provider === 'sensenova' ? 'SenseChat-V6.5' : 'gpt-4.1-mini';
-  if (provider === 'sensenova') return 'sensenova-u1.5-lite';
-  if (provider === 'gemini') return 'gemini-3.1-flash-image';
+  if (provider === 'sensenova') return senseNovaImagePreset.model;
   if (provider === 'grok') return 'grok-imagine-image-2.0';
   if (provider === 'custom') return '';
   return 'gpt-image-2';
@@ -82,7 +99,7 @@ function localForm(type: ModelConfig['type']): ModelConfig {
   return { ...blankFor(type), provider: 'local', baseUrl: providerBaseUrl(type, 'local'), model: '', capabilities: type === 'image' ? ['text_to_image'] : ['image_understanding'], ...imageOptionsForPreset('local'), outputFormats: ['png'] };
 }
 
-export function ModelConfigView({ models, activeModel, activeVisionModel, onBack, onSave, onDelete, onActivate, onActivateVision, onTestConfig, onRevealApiKey }: Props) {
+export function ModelConfigView({ models, activeModel, activeVisionModel, onBack, onSave, onDelete, onReorder, onActivate, onActivateVision, onTestConfig, onRevealApiKey }: Props) {
   const { t } = useLanguage();
   const confirm = useConfirm();
   const { theme, toggleTheme } = useTheme();
@@ -93,26 +110,34 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
   const [testResult, setTestResult] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [revealingApiKey, setRevealingApiKey] = useState(false);
+  const [reordering, setReordering] = useState(false);
+  const [draggingId, setDraggingId] = useState('');
+  const [dropTarget, setDropTarget] = useState<ModelMove | null>(null);
+  const dragRef = useRef<ModelDrag | null>(null);
+  const scrollFrame = useRef(0);
   const imageModels = useMemo(() => models.filter((model) => model.type !== 'vision'), [models]);
   const visionModels = useMemo(() => models.filter((model) => model.type === 'vision'), [models]);
+  const selectedModel = models.find(item => item.id === selectedId) || models[0];
   const isSenseNova = form.provider === 'sensenova';
   const isGemini = form.provider === 'gemini';
   const isGrok = form.provider === 'grok';
   const isLocal = form.provider === 'local';
   const nativePreset = form.type === 'image' ? nativeImagePreset(form.provider) : undefined;
+  const recommendedModels = form.type === 'image' ? recommendedImageModels(form.provider) : undefined;
+  const isSeedreamEndpoint = form.type === 'image' && form.imageApiFormat === 'seedream_images' && /^ep-/i.test(form.model);
 
   useEffect(() => {
-    if (creating) return;
-    const selected = models.find((item) => item.id === selectedId);
-    if (selected) setForm(selected);
-    else if (models[0]) { setSelectedId(models[0].id); setForm(models[0]); }
-  }, [models, selectedId, creating]);
+    if (creating || !selectedModel) return;
+    setSelectedId(selectedModel.id);
+    setForm(selectedModel);
+  }, [selectedModel, creating]);
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
 
   function choose(id: string) {
     const selected = models.find((item) => item.id === id);
     if (selected) { setCreating(false); setSelectedId(id); setForm(selected); setTestResult(''); setShowApiKey(false); }
   }
-  function startCreate(type: ModelConfig['type'], local = false) { setCreating(true); setSelectedId(''); setForm(local ? localForm(type) : blankFor(type)); setTestResult(''); setShowApiKey(false); }
+  function startCreate(type: ModelConfig['type']) { setCreating(true); setSelectedId(''); setForm(blankFor(type)); setTestResult(''); setShowApiKey(false); }
   function update<K extends keyof ModelConfig>(key: K, value: ModelConfig[K]) { setForm((current) => ({ ...current, [key]: value })); }
   function changeType(type: ModelConfig['type']) {
     setTestResult('');
@@ -120,7 +145,7 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
       setForm(current => ({ ...localForm(type), id: current.id, name: current.name, apiKey: current.apiKey }));
       return;
     }
-    setForm((current) => ({ ...current, type, provider: 'openai', apiFormat: type === 'vision' ? defaultVisionApiFormat : undefined, imageApiFormat: type === 'image' ? 'openai_images' : undefined, baseUrl: openAiUrl, model: defaultModel(type, 'openai'), capabilities: type === 'vision' ? ['image_understanding'] : ['text_to_image', 'image_to_image', 'edit_prompt'], defaultParams: type === 'vision' ? {} : { size: '1024x1024', count: 1, quality: 'auto' }, ...(type === 'image' ? { sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png', 'jpeg', 'webp'], transparentBackground: true, maxCount: 4 } : {}) }));
+    setForm((current) => ({ ...current, type, provider: 'openai', apiFormat: type === 'vision' ? defaultVisionApiFormat : undefined, imageApiFormat: type === 'image' ? 'openai_images' : undefined, baseUrl: openAiUrl, model: defaultModel(type, 'openai'), capabilities: type === 'vision' ? ['image_understanding'] : [...imageCapabilities], defaultParams: type === 'vision' ? {} : { size: '1024x1024', count: 1, quality: 'auto' }, ...(type === 'image' ? { sizeOptions: ['1024x1024', '1536x1024', '1024x1536'], outputFormats: ['png', 'jpeg', 'webp'], transparentBackground: true, maxCount: 4 } : {}) }));
   }
   function changeProvider(provider: ModelConfig['provider']) {
     setTestResult(''); setShowApiKey(false);
@@ -130,19 +155,25 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
     }
     setForm((current) => {
       const options = imageOptionsForPreset(provider);
-      return { ...current, provider, ...(current.provider === 'local' ? { apiKey: '', capabilities: current.type === 'vision' ? ['image_understanding'] : ['text_to_image', 'image_to_image', 'edit_prompt'] } : {}), baseUrl: providerBaseUrl(current.type, provider), model: defaultModel(current.type, provider), ...(current.type === 'image' ? { imageApiFormat: imageFormatForProvider(provider), sizeOptions: options.sizeOptions, outputFormats: [...options.outputFormats], transparentBackground: options.transparentBackground, maxCount: options.maxCount, defaultParams: { ...current.defaultParams, size: options.sizeOptions[0], count: 1 } } : {}) };
+      return { ...current, provider, ...(current.provider === 'local' ? { apiKey: '', capabilities: current.type === 'vision' ? ['image_understanding'] : [...imageCapabilities] } : {}), baseUrl: providerBaseUrl(current.type, provider), model: defaultModel(current.type, provider), ...(current.type === 'image' ? { imageApiFormat: imageFormatForProvider(provider), seedreamEndpointVersion: null, sizeOptions: options.sizeOptions, outputFormats: [...options.outputFormats], transparentBackground: options.transparentBackground, maxCount: options.maxCount, defaultParams: { ...current.defaultParams, size: options.sizeOptions[0], count: 1 } } : {}) };
     });
   }
   function changeImageApiFormat(imageApiFormat: NonNullable<ModelConfig['imageApiFormat']>) {
     const allowed = outputFormatsForProtocol(imageApiFormat);
     setForm((current) => {
       const outputFormats = (current.outputFormats || []).filter((format): format is typeof allowed[number] => (allowed as readonly string[]).includes(format));
-      return { ...current, imageApiFormat, outputFormats: outputFormats.length ? outputFormats : [allowed[0]], transparentBackground: supportsTransparentProtocol(imageApiFormat, current.model) && Boolean(current.transparentBackground) };
+      const seedreamEndpointVersion = imageApiFormat === 'seedream_images' ? current.seedreamEndpointVersion : null;
+      return { ...current, imageApiFormat, seedreamEndpointVersion, outputFormats: outputFormats.length ? outputFormats : [allowed[0]],
+        transparentBackground: supportsTransparentProtocol(imageApiFormat, current.model, seedreamEndpointVersion) && Boolean(current.transparentBackground) };
     });
   }
   function changeModel(model: string) {
     setTestResult('');
-    setForm(current => ({ ...current, model, transparentBackground: current.imageApiFormat === 'qwen_images' ? supportsTransparentProtocol(current.imageApiFormat, model) : current.transparentBackground }));
+    setForm(current => {
+      const seedreamEndpointVersion = model === current.model ? current.seedreamEndpointVersion : null;
+      return { ...current, model, seedreamEndpointVersion, transparentBackground: ['qwen_images', 'seedream_images'].includes(current.imageApiFormat || '')
+        ? supportsTransparentProtocol(current.imageApiFormat, model, seedreamEndpointVersion) : current.transparentBackground };
+    });
   }
   function toggleCapability(capability: string) {
     update('capabilities', form.capabilities.includes(capability) ? form.capabilities.filter((item) => item !== capability) : [...form.capabilities, capability]);
@@ -167,15 +198,95 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
       if (!selectedId && saved?.id) { setCreating(false); setSelectedId(saved.id); setForm(saved); }
     } finally { setSaving(false); }
   }
-  function renderItem(model: ModelConfig) {
+
+  async function saveOrder(move: ModelMove, group: ModelConfig[]) {
+    if (reordering) return;
+    const index = group.findIndex(item => item.id === move.modelId);
+    const neighbor = move.position === 'before' ? group[index + 1] : group[index - 1];
+    if (neighbor?.id === move.targetId) return;
+    setReordering(true);
+    try { await onReorder(move); }
+    finally { setReordering(false); }
+  }
+
+  function scrollWhileDragging() {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const bounds = drag.group.getBoundingClientRect();
+    if (Math.abs(drag.y - drag.startY) >= 5 && drag.x >= bounds.left && drag.x <= bounds.right) {
+      const height = window.innerHeight;
+      const step = drag.y < 44 && bounds.top < 0 ? -12 : drag.y > height - 44 && bounds.bottom > height ? 12 : 0;
+      if (step) {
+        window.scrollBy({ top: step, behavior: 'instant' });
+        setDropTarget(modelDropTarget(drag));
+      }
+    }
+    scrollFrame.current = requestAnimationFrame(scrollWhileDragging);
+  }
+
+  function startDrag(event: PointerEvent<HTMLButtonElement>, modelId: string) {
+    const handle = event.currentTarget;
+    const group = handle.closest<HTMLElement>('.model-order-group');
+    if (!group || reordering || dragRef.current || !event.isPrimary || event.button !== 0) return;
+    handle.setPointerCapture(event.pointerId);
+    dragRef.current = { modelId, handle, group, pointerId: event.pointerId, startY: event.clientY, x: event.clientX, y: event.clientY };
+    setDraggingId(modelId);
+    scrollFrame.current = requestAnimationFrame(scrollWhileDragging);
+  }
+
+  function moveDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    setDropTarget(Math.abs(drag.y - drag.startY) >= 5 ? modelDropTarget(drag) : null);
+  }
+
+  function stopDrag() {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    cancelAnimationFrame(scrollFrame.current);
+    if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+    setDraggingId('');
+    setDropTarget(null);
+  }
+
+  function finishDrag(event: PointerEvent<HTMLButtonElement>, group: ModelConfig[]) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const move = Math.abs(event.clientY - drag.startY) >= 5
+      ? modelDropTarget({ ...drag, x: event.clientX, y: event.clientY }) : null;
+    stopDrag();
+    if (move) void saveOrder(move, group);
+  }
+
+  function renderItem(model: ModelConfig, index: number, group: ModelConfig[]) {
     const typeLabel = model.type === 'vision' ? t('mc.typeVision') : t('mc.typeImage');
     const visionFormatLabel = model.apiFormat === 'anthropic_messages' ? 'A' : model.apiFormat === 'responses' ? 'R' : 'C';
-    return <button key={model.id} className={`model-list-item ${selectedId === model.id ? 'active' : ''}`} onClick={() => choose(model.id)}>
-      <span className={`model-provider ${model.provider === 'local' ? 'local' : model.type === 'vision' ? 'vision-api' : model.provider}`}>{model.provider === 'local' ? <Icon name="home" size={18} /> : model.type === 'vision' ? visionFormatLabel : model.provider === 'sensenova' ? '日' : model.provider === 'gemini' ? 'Gm' : model.provider === 'grok' ? 'Gr' : model.provider === 'seedream' ? '豆' : model.provider === 'qwen' ? 'Q' : model.provider === 'flux' ? 'F' : 'O'}</span>
-      <span className="model-label"><strong>{model.name}</strong><small>{typeLabel} · {model.model}</small></span>
-      {model.type !== 'vision' && activeModel === model.id && <span className="default-tag">{t('mc.defaultTag')}</span>}
-      {model.type === 'vision' && activeVisionModel === model.id && <span className="default-tag">{t('mc.visionDefaultTag')}</span>}
-    </button>;
+    return <div key={model.id} className="model-order-row" data-model-id={model.id}
+      data-dragging={draggingId === model.id || undefined} data-drop={dropTarget?.targetId === model.id ? dropTarget.position : undefined}>
+      {group.length > 1 && <button type="button" className="model-drag-handle"
+        aria-label={t('mc.reorderModel', { name: model.name })} title={t('mc.reorderHelp')} aria-disabled={reordering}
+        onPointerDown={event => startDrag(event, model.id)} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event, group)}
+        onPointerCancel={stopDrag} onLostPointerCapture={stopDrag}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && dragRef.current) { stopDrag(); return; }
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          const up = event.key === 'ArrowUp';
+          const target = group[index + (up ? -1 : 1)];
+          if (!dragRef.current && target) void saveOrder({ modelId: model.id, targetId: target.id, position: up ? 'before' : 'after' }, group);
+        }}>
+        <Icon name="grip" size={16} />
+      </button>}
+      <button type="button" className={`model-list-item ${selectedId === model.id ? 'active' : ''}`} onClick={() => choose(model.id)}>
+        <span className={`model-provider ${model.provider === 'local' ? 'local' : model.type === 'vision' ? 'vision-api' : model.provider}`}>{model.provider === 'local' ? <Icon name="home" size={18} /> : model.type === 'vision' ? visionFormatLabel : model.provider === 'sensenova' ? '日' : model.provider === 'gemini' ? 'Gm' : model.provider === 'grok' ? 'Gr' : model.provider === 'seedream' ? '豆' : model.provider === 'qwen' ? 'Q' : model.provider === 'flux' ? 'F' : 'O'}</span>
+        <span className="model-label"><strong>{model.name}</strong><small>{typeLabel} · {model.model}</small></span>
+        {model.type !== 'vision' && activeModel === model.id && <span className="default-tag">{t('mc.defaultTag')}</span>}
+        {model.type === 'vision' && activeVisionModel === model.id && <span className="default-tag">{t('mc.visionDefaultTag')}</span>}
+      </button>
+    </div>;
   }
 
   return (
@@ -193,10 +304,11 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
             <button title={t('mc.addImageTitle')} onClick={() => startCreate('image')}><Icon name="image" size={17} /><span>{t('mc.addImageTitle')}</span><Icon name="plus" size={14} /></button>
             <button title={t('mc.addVisionTitle')} onClick={() => startCreate('vision')}><Icon name="eye" size={17} /><span>{t('mc.addVisionTitle')}</span><Icon name="plus" size={14} /></button>
           </div>
-          <button className="model-local-add" onClick={() => startCreate('image', true)}><Icon name="home" size={17} /><span>{t('mc.addLocal')}</span><Icon name="plus" size={14} /></button>
           <div className="model-list">
-            <p className="model-group-title">{t('mc.groupImage')}</p>{imageModels.map(renderItem)}
-            <p className="model-group-title vision">{t('mc.groupVision')}</p>{visionModels.map(renderItem)}
+            <p className="model-group-title">{t('mc.groupImage')}</p>
+            <div className="model-order-group">{imageModels.map(renderItem)}</div>
+            <p className="model-group-title vision">{t('mc.groupVision')}</p>
+            <div className="model-order-group">{visionModels.map(renderItem)}</div>
             {!visionModels.length && <button className="empty-model-group" onClick={() => startCreate('vision')}><Icon name="plus" size={14} /> {t('mc.addVision')}</button>}
           </div>
           <div className="model-help"><strong>{t('mc.aboutKeys')}</strong><p>{t('mc.keysHint')}</p></div>
@@ -212,11 +324,11 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
           {isLocal && <div className="provider-guide local-guide"><strong>{t('mc.localGuideTitle')}</strong><p>{t(form.type === 'vision' ? 'mc.localVisionHelp' : 'mc.localImageHelp')}</p></div>}
           {form.type === 'vision'
             ? <label className="field"><span>{t('mc.apiFormat')}</span><select value={form.apiFormat || defaultVisionApiFormat} onChange={(event) => update('apiFormat', event.target.value as NonNullable<ModelConfig['apiFormat']>)}>{!isLocal && <option value="anthropic_messages">Anthropic Messages (/v1/messages)</option>}<option value="chat_completions">Chat Completions (/chat/completions)</option><option value="responses">Responses (/responses)</option></select></label>
-            : !isLocal && <label className="field"><span>{t('mc.preset')}</span><select value={form.provider} onChange={(event) => changeProvider(event.target.value as ModelConfig['provider'])}><option value="sensenova">{t('mc.presetSenseNova')}</option><option value="openai">OpenAI</option><option value="gemini">Gemini · Nano Banana</option><option value="grok">Grok · Imagine</option><option value="seedream">{t('mc.presetSeedream')}</option><option value="qwen">Qwen-Image</option><option value="flux">FLUX.2 · Black Forest Labs</option><option value="custom">{t('mc.presetCustom')}</option></select><small className="field-help">{t('mc.presetHelp')}</small></label>}
+            : !isLocal && <label className="field"><span>{t('mc.preset')}</span><select value={form.provider} onChange={(event) => changeProvider(event.target.value as ModelConfig['provider'])}><option value="sensenova">{t('mc.presetSenseNova')}</option><option value="openai">OpenAI</option><option value="gemini">Gemini · Nano Banana</option><option value="grok">Grok · Imagine</option><option value="seedream">{t('mc.presetSeedream')}</option><option value="qwen">Qwen-Image</option><option value="flux">FLUX · Black Forest Labs</option><option value="custom">{t('mc.presetCustom')}</option></select><small className="field-help">{t('mc.presetHelp')}</small></label>}
 
           {form.type === 'image' && <label className="field"><span>{t('mc.imageApiFormat')}</span><select value={form.imageApiFormat || 'openai_images'} onChange={(event) => changeImageApiFormat(event.target.value as NonNullable<ModelConfig['imageApiFormat']>)}><option value="openai_images">OpenAI Images (/images/generations、/images/edits)</option>{!isLocal && <><option value="gemini_interactions">Gemini Interactions (/interactions)</option><option value="grok_images">Grok Images (/images/generations、/images/edits)</option></>}<option value="seedream_images">Seedream Images · JSON (/images/generations)</option><option value="qwen_images">Qwen Images · JSON (/images/generations)</option><option value="bfl_flux">BFL FLUX · Async</option></select><small className="field-help">{t('mc.protocolHelp')}</small></label>}
 
-          {nativePreset && <label className="field"><span>{t('mc.modelVariant')}</span><select value={nativePreset.models.some(item => item.id === form.model) ? form.model : ''} onChange={event => changeModel(event.target.value)}>{nativePreset.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="">{t('mc.customModelVariant')}</option></select></label>}
+          {recommendedModels && <label className="field"><span>{t('mc.modelVariant')}</span><select value={recommendedModels.some(item => item.id === form.model) ? form.model : ''} onChange={event => changeModel(event.target.value)}>{recommendedModels.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="">{t('mc.customModelVariant')}</option></select></label>}
           {nativePreset && <div className="provider-guide"><strong>{form.provider === 'seedream' ? t('mc.guideSeedreamTitle') : form.provider === 'qwen' ? t('mc.guideQwenTitle') : t('mc.guideFluxTitle')}</strong><p>{form.provider === 'seedream' ? t('mc.guideSeedreamBody') : form.provider === 'qwen' ? t('mc.guideQwenBody') : t('mc.guideFluxBody')}</p></div>}
 
           {isLocal || nativePreset ? null : form.type === 'vision' ? <div className="provider-guide"><strong>{t('mc.guideVisionTitle')}</strong><p>{t('mc.guideVisionBody')}</p></div> : isSenseNova ? <div className="provider-guide sensenova-guide"><strong>{t('mc.guideSenseNovaTitle')}</strong><p>{t('mc.guideSenseNovaBody')}</p></div> : isGemini ? <div className="provider-guide gemini-guide"><strong>{t('mc.guideGeminiTitle')}</strong><p>{t('mc.guideGeminiBody')}</p></div> : isGrok ? <div className="provider-guide grok-guide"><strong>{t('mc.guideGrokTitle')}</strong><p>{t('mc.guideGrokBody')}</p></div> : <div className="provider-guide"><strong>{form.provider === 'custom' ? t('mc.guideCustomTitle') : t('mc.guideOpenAiTitle')}</strong><p>{t('mc.guideCustomBody')}</p></div>}
@@ -227,10 +339,18 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
             <label className="field"><span>{form.type === 'vision' ? t('mc.modelNameVision') : t('mc.modelNameImage')}</span><input value={form.model} onChange={(event) => changeModel(event.target.value)} placeholder={isLocal ? t('mc.localModelPlaceholder') : defaultModel(form.type, form.provider)} /></label>
           </div>
 
+          {isSeedreamEndpoint && <label className="field"><span>{t('mc.seedreamEndpointVersion')}</span>
+            <select value={form.seedreamEndpointVersion || ''} onChange={event => {
+              const seedreamEndpointVersion = event.target.value === '5.5' ? '5.5' : null;
+              setForm(current => ({ ...current, seedreamEndpointVersion, transparentBackground: seedreamEndpointVersion === '5.5' }));
+            }}>
+              <option value="">{t('mc.seedreamEndpointUnspecified')}</option><option value="5.5">Seedream 5.5</option>
+            </select><small className="field-help">{t('mc.seedreamEndpointVersionHelp')}</small>
+          </label>}
           {form.type === 'image' ? <>
-            <fieldset className="capability-field"><legend>{t('mc.capabilities')}</legend><div className="capability-options">
-              {[['text_to_image', t('cap.text_to_image')], ['image_to_image', t('cap.image_to_image')], ['edit_prompt', t('cap.edit_prompt')], ['edit_text', t('cap.edit_text')], ['remove_watermark', t('cap.remove_watermark')]].map(([value, label]) => (
-                <label key={value} className={form.capabilities.includes(value) ? 'checked' : ''}><input type="checkbox" checked={form.capabilities.includes(value)} onChange={() => toggleCapability(value)} /><span>{label}</span></label>
+            <fieldset className="capability-field image-capabilities"><legend>{t('mc.capabilities')}</legend><div className="capability-options">
+              {imageCapabilities.map(value => (
+                <label key={value} className={form.capabilities.includes(value) ? 'checked' : ''}><input type="checkbox" checked={form.capabilities.includes(value)} onChange={() => toggleCapability(value)} /><span>{t(`cap.${value}`)}</span></label>
               ))}
             </div></fieldset>
             <div className="form-grid three-columns">
@@ -244,7 +364,7 @@ export function ModelConfigView({ models, activeModel, activeVisionModel, onBack
             </div>
             <fieldset className="capability-field"><legend>{t('mc.output')}</legend><div className="capability-options">
               {outputFormatsForProtocol(form.imageApiFormat || 'openai_images').map((value) => <label key={value} className={form.outputFormats?.includes(value) ? 'checked' : ''}><input type="checkbox" checked={form.outputFormats?.includes(value) || false} onChange={() => update('outputFormats', form.outputFormats?.includes(value) ? form.outputFormats.filter((item) => item !== value) : [...(form.outputFormats || []), value])} /><span>{value.toUpperCase()}</span></label>)}
-              {supportsTransparentProtocol(form.imageApiFormat, form.model) && <label className={form.transparentBackground ? 'checked' : ''}><input type="checkbox" checked={Boolean(form.transparentBackground)} onChange={() => update('transparentBackground', !form.transparentBackground)} /><span>{t('mc.transparentBackground')}</span></label>}
+              {supportsTransparentProtocol(form.imageApiFormat, form.model, form.seedreamEndpointVersion) && <label className={form.transparentBackground ? 'checked' : ''}><input type="checkbox" checked={Boolean(form.transparentBackground)} onChange={() => update('transparentBackground', !form.transparentBackground)} /><span>{t('mc.transparentBackground')}</span></label>}
             </div></fieldset>
           </> : <div className="vision-guide"><strong>{t('mc.visionUseTitle')}</strong><p>{t('mc.visionUseBody')}</p></div>}
           {testResult && <div className="test-result">{testResult}</div>}

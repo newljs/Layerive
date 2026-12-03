@@ -1,0 +1,20 @@
+{
+  "openai": [
+    { "id": "gpt-image-2.6-sunburst", "label": "GPT Image 2.6 Sunburst" },
+    { "id": "gpt-image-2.6-flare", "label": "GPT Image 2.6 Flare" }
+  ],
+  "gemini": [
+    { "id": "gemini-nano-banana-2.1", "label": "Nano Banana 2.1" },
+    { "id": "gemini-3-pro-image", "label": "Nano Banana Pro" }
+  ],
+  "seedream": [
+    { "id": "doubao-seedream-5-5-261028", "label": "Seedream 5.5" },
+    { "id": "doubao-seedream-5-0-pro-260628", "label": "Seedream 5.0 Pro" },
+    { "id": "doubao-seedream-5-0-flash-260915", "label": "Seedream 5.0 Flash" }
+  ],
+  "flux": [
+    { "id": "flux-3-image", "label": "FLUX 3 Image" },
+    { "id": "flux-3-image-klein", "label": "FLUX 3 Image Klein" },
+    { "id": "flux-2-pro", "label": "FLUX.2 Pro" }
+  ]
+}

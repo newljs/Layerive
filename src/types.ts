@@ -15,6 +15,7 @@ export type PluginField = {
   visibleWhen?: { field: string; equals: string[] };
 };
 export type CleanupMode = 'selection' | 'people' | 'clutter' | 'text' | 'room';
+export type ModelMove = { modelId: string; targetId: string; position: 'before' | 'after' };
 
 export type ModelConfig = {
   id: string;
@@ -24,6 +25,7 @@ export type ModelConfig = {
   provider: 'sensenova' | 'openai' | 'gemini' | 'grok' | 'seedream' | 'qwen' | 'flux' | 'custom' | 'local';
   /** The image request/response protocol, independent from the preset. */
   imageApiFormat?: 'openai_images' | 'gemini_interactions' | 'grok_images' | 'seedream_images' | 'qwen_images' | 'bfl_flux';
+  seedreamEndpointVersion?: '5.5' | null;
   apiFormat?: 'anthropic_messages' | 'chat_completions' | 'responses';
   baseUrl: string;
   apiKey: string;

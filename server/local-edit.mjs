@@ -40,7 +40,7 @@ function senseNovaCanvas(width, height, preferredSize) {
   return { width: Math.min(SENSENOVA_MAX_SIDE, canvasWidth), height: Math.min(SENSENOVA_MAX_SIDE, canvasHeight) };
 }
 
-// SenseNova U1.5 Lite validates reference images more strictly than the local
+// SenseNova validates reference images more strictly than the local
 // upload endpoint. Re-encode only the provider-bound copy: project originals
 // stay untouched, while the request image uses a supported canvas and colour
 // space. Edge-copy padding preserves the composition without cropping it.

@@ -39,9 +39,7 @@ export function pluginSnapshot(plugin) {
 
 export function pluginSupportsModel(plugin, model) {
   if (!model || model.type === 'vision') return false;
-  // Preserve explicitly declared operation capabilities in existing configs.
-  return model.capabilities?.includes(plugin.operation) ||
-    plugin.requirements.image.every(capability => model.capabilities?.includes(capability));
+  return plugin.requirements.image.every(capability => model.capabilities?.includes(capability));
 }
 
 // Cancellation and result validation apply even if a new plugin forgets them.

@@ -1,0 +1,11 @@
+{
+  "model": "sensenova-u1.6-lite",
+  "sizes": [
+    { "value": "2048x2048", "ratio": "1:1", "label": "方形" },
+    { "value": "2720x1536", "ratio": "16:9", "label": "横版" },
+    { "value": "1536x2720", "ratio": "9:16", "label": "竖版" },
+    { "value": "1664x2496", "ratio": "2:3", "label": "竖版" },
+    { "value": "2496x1664", "ratio": "3:2", "label": "横版" },
+    { "value": "4096x4096", "ratio": "1:1", "label": "方形" }
+  ]
+}

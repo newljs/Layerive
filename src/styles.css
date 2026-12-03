@@ -145,6 +145,18 @@ button:disabled, a.disabled { cursor: not-allowed; opacity: .48; pointer-events:
 .model-add-actions { display: flex; gap: 5px; }
 .model-add-actions button { padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--accent); font-size: 11px; font-weight: 800; }
 .model-list { display: grid; gap: 8px; }
+.model-order-group { display: grid; gap: 8px; min-width: 0; }
+.model-order-group:empty { display: none; }
+.model-order-row { position: relative; display: flex; min-width: 0; gap: 4px; }
+.model-order-row > .model-list-item { min-width: 0; }
+.model-drag-handle { display: grid; place-items: center; flex: 0 0 24px; min-height: 44px; border: 0; border-radius: 8px; padding: 0; color: var(--muted); background: transparent; cursor: grab; touch-action: none; user-select: none; }
+.model-drag-handle:hover, .model-drag-handle:focus-visible { color: var(--accent); background: var(--accent-soft); }
+.model-drag-handle[aria-disabled="true"] { cursor: wait; }
+.model-order-row[data-dragging] .model-list-item { opacity: .5; }
+.model-order-row[data-dragging] .model-drag-handle { cursor: grabbing; }
+.model-order-row[data-drop]::after { content: ""; position: absolute; inset-inline: 0; height: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.model-order-row[data-drop="before"]::after { top: -5px; }
+.model-order-row[data-drop="after"]::after { bottom: -5px; }
 .model-group-title { margin: 5px 6px -1px; color: #555a65; font-size: 11px; font-weight: 800; }
 .model-group-title.vision { margin-top: 16px; }
 .empty-model-group { padding: 11px; border: 1px dashed #d4d6dc; border-radius: 10px; background: transparent; color: #767b85; font-size: 11px; }
@@ -181,6 +193,10 @@ button:disabled, a.disabled { cursor: not-allowed; opacity: .48; pointer-events:
 .capability-options label { padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: #666b75; text-align: center; font-size: 12px; font-weight: 650; cursor: pointer; }
 .capability-options label.checked { border-color: #9c8ff8; background: #f2f0ff; color: var(--accent); }
 .capability-options input { display: none; }
+.image-capabilities .capability-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.image-capabilities label { position: relative; }
+.image-capabilities input { display: block; position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.image-capabilities label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .test-result { margin-top: 8px; padding: 12px 14px; border-radius: 10px; background: #f1f7f4; color: #267453; font-size: 13px; }
 .form-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 34px; padding-top: 24px; border-top: 1px solid var(--line); }
 .footer-actions { display: flex; gap: 10px; }
@@ -1217,13 +1233,12 @@ button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visib
 
 /* Model setup: explicit add actions and aligned field/control rows. */
 .model-list-panel .panel-heading { align-items: center; color: var(--muted); }
-.model-add-actions { display: grid; gap: 7px; margin-bottom: 7px; }
-.model-add-actions button, .model-local-add { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
-.model-add-actions button > span, .model-local-add > span { flex: 1; }
+.model-add-actions { display: grid; gap: 7px; margin-bottom: 20px; }
+.model-add-actions button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; text-align: left; }
+.model-add-actions button > span { flex: 1; }
 .model-add-actions button > svg:first-child { color: var(--accent); }
-.model-add-actions button > svg:last-child, .model-local-add > svg:last-child { color: var(--muted); }
-.model-add-actions button:hover, .model-local-add:hover { background: var(--accent-soft); border-color: #c9c0ef; }
-.model-local-add { margin-bottom: 20px; color: #3c8078; }
+.model-add-actions button > svg:last-child { color: var(--muted); }
+.model-add-actions button:hover { background: var(--accent-soft); border-color: #c9c0ef; }
 .model-provider.local { background: #e8f4f1; color: #3c8078; }
 .model-label { flex: 1; }
 .default-tag { flex-shrink: 0; white-space: nowrap; }
@@ -1638,10 +1653,9 @@ html[data-theme='dark'] .fusion-library-content { scrollbar-color: #494252 trans
 html[data-theme='dark'] .fusion-library-content::-webkit-scrollbar-thumb { background: #494252; }
 
 html[data-theme='dark'] .project-list-head { background: #1b1e25; }
-html[data-theme='dark'] .model-local-add { color: #89c8b9; }
 html[data-theme='dark'] .model-provider.local { background: #203831; color: #89c8b9; }
 html[data-theme='dark'] .local-guide { background: #1c2c28; border-color: #354c43; }
-html[data-theme='dark'] .model-add-actions button:hover, html[data-theme='dark'] .model-local-add:hover { border-color: #61517d; }
+html[data-theme='dark'] .model-add-actions button:hover { border-color: #61517d; }
 html[data-theme='dark'] .modal-backdrop { background: #090d167a; }
 html[data-theme='dark'] .gallery-open-button, html[data-theme='dark'] .gallery-open-button:hover { background: #252238; box-shadow: none; }
 /* Declarative plugin dialog. The preview and controls share one scroll area. */

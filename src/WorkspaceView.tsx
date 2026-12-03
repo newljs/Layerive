@@ -597,13 +597,18 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   const currentImage = currentImageId ? imageMap.get(currentImageId) || null : null;
   const fusionImages = fusionImageIds.map(id => imageMap.get(id)).filter((image): image is ProjectImage => Boolean(image));
   const fusionHistory = (bundle?.versions || []).flatMap(version => version.outputs).filter(image => image.sourceType === 'generated' && !fusionImageIds.includes(image.id));
-  const fusionReady = Boolean(currentImage && imageModels.find(model => model.id === modelId)?.capabilities.includes('edit_prompt') && visionModels.some(model => model.id === visionModelId));
   const inputImage = inputImageId ? imageMap.get(inputImageId) || null : null;
   const currentVersion = bundle?.versions.find((version) => version.outputs.some((image) => image.id === currentImageId));
   const selectedModel = imageModels.find((model) => model.id === modelId);
   const backgroundRemovalSupported = Boolean(selectedModel?.transparentBackground && selectedModel.outputFormats?.includes('png'));
-  const batchEditSupported = Boolean(selectedModel?.capabilities.includes('edit_prompt'));
-  const batchTextSupported = Boolean(selectedModel?.capabilities.includes('text_to_image'));
+  const imageEditSupported = Boolean(selectedModel?.capabilities.includes('edit_prompt'));
+  const imageGenerationSupported = Boolean(selectedModel?.capabilities.includes('text_to_image'));
+  const editToolDisabled = !currentImage || !imageEditSupported || generating || removingWatermark || removingBackground || enhancing;
+  const needsImageEdit = Boolean(inputImageId) || operation === 'edit_prompt' || operation === 'image_to_image';
+  const needsImageGeneration = !inputImageId || operation === 'text_to_image';
+  const composerCapabilityError = selectedModel && (needsImageEdit && !imageEditSupported ? 'ws.modelNoEditPrompt'
+    : needsImageGeneration && !imageGenerationSupported ? 'ws.modelNoTextToImage' : undefined);
+  const fusionReady = Boolean(currentImage && imageEditSupported && visionModels.some(model => model.id === visionModelId));
   const selectedVisionModel = visionModels.find((model) => model.id === visionModelId);
   const compareImage = compareImageId ? imageMap.get(compareImageId) || null : null;
   const textImage = textImageId ? imageMap.get(textImageId) || null : null;
@@ -1603,7 +1608,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   });
 
   async function send() {
-    if ((!prompt.trim() && !inputImageId) || generating) return;
+    if ((!prompt.trim() && !inputImageId) || generating || composerCapabilityError) return;
     try {
       const result = await api.generate(projectId, {
         prompt: prompt.trim(), operation, modelId, inputImageId, parentVersionId: inputVersion?.id || null,
@@ -1716,8 +1721,8 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   // 批量面板提交：改图批次以画布图片为参考，文生图批次纯提示词并附加统一风格。
   async function submitBatch() {
     if (batchValidationError || batchSubmitting || generating) return;
-    if (batchType === 'edit' && (!currentImage || !batchEditSupported)) return;
-    if (batchType === 'text' && !batchTextSupported) return;
+    if (batchType === 'edit' && (!currentImage || !imageEditSupported)) return;
+    if (batchType === 'text' && !imageGenerationSupported) return;
     setBatchSubmitting(true);
     try {
       const params = { size, quality: selectedModel?.defaultParams.quality || 'auto', outputFormat, transparent: transparentBg };
@@ -1877,15 +1882,15 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
               <div className="canvas-actions"><button disabled={!currentImage} onClick={() => changeZoom(-0.25)} aria-label={t('common.zoomOut')}><Icon name="minus" size={14} /></button><button className="zoom-label" disabled={!currentImage} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button><button disabled={!currentImage} onClick={() => changeZoom(0.25)} aria-label={t('common.zoomIn')}><Icon name="plus" size={14} /></button><button disabled={!currentImage} onClick={openCompare}>{t('ws.compare')}</button><a className={!currentImage ? 'disabled' : ''} href={currentImage?.url} download>{t('common.download')}</a>{currentVersion && currentVersion.outputs.length > 1 && <button className="download-version-zip" title={t('ws.downloadZipTitle', { count: currentVersion.outputs.length })} onClick={() => api.downloadVersionImages(projectId, currentVersion.id)}><Icon name="download" size={13} /> ZIP</button>}</div>
             </div>
             <ScrollableImageTools>
-              <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
-              <ImagePluginButton tool={workspacePlugins.remove_element.tool} active={Boolean(removeElementMode || removeElementRect)} disabled={!removeElementMode && (!currentImage || generating || removingWatermark || removingBackground || enhancing)} onClick={(removeElementMode || removeElementRect) ? closeRemoveElement : startRemoveElement} />
-              <ImagePluginButton tool={workspacePlugins.extract_asset.tool} active={Boolean(extractMode || extractRect)} disabled={!extractMode && (!currentImage || generating || removingWatermark || removingBackground || enhancing)} onClick={(extractMode || extractRect) ? closeExtract : startExtract} />
-              <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
-              <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
-              <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
-              <ImagePluginButton tool={workspacePlugins.remove_watermark.tool} busyLabel={removingWatermark ? 'ws.recognizing' : undefined} onClick={() => void removeWatermark()} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
-              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={() => void openTextEditor()} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
-              <ImagePluginButton tool={workspacePlugins.fusion.tool} active={fusionMode} disabled={!fusionMode && (!currentImage || generating || visionBusy)} onClick={toggleFusion} />
+              <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!localEditMode && !localEditRect && editToolDisabled} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
+              <ImagePluginButton tool={workspacePlugins.remove_element.tool} active={Boolean(removeElementMode || removeElementRect)} disabled={!removeElementMode && !removeElementRect && editToolDisabled} onClick={(removeElementMode || removeElementRect) ? closeRemoveElement : startRemoveElement} />
+              <ImagePluginButton tool={workspacePlugins.extract_asset.tool} active={Boolean(extractMode || extractRect)} disabled={!extractMode && !extractRect && editToolDisabled} onClick={(extractMode || extractRect) ? closeExtract : startExtract} />
+              <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!outpaintMode && editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.remove_watermark.tool} busyLabel={removingWatermark ? 'ws.recognizing' : undefined} onClick={() => void removeWatermark()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={() => void openTextEditor()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.fusion.tool} active={fusionMode} disabled={!fusionMode && (editToolDisabled || visionBusy)} onClick={toggleFusion} />
               <RecipeTools projectId={projectId} source={currentImage || undefined} images={bundle.images} model={selectedModel} visionModelId={selectedVisionModel?.id || ''} params={{ size: closestSizeForDimensions(selectedModel, currentImage?.width ?? null, currentImage?.height ?? null), count, outputFormat, quality: selectedModel?.defaultParams.quality || 'auto' }} busy={visionBusy || enhancing || uploading} taskId={activeTask?.id} stage={activeTask?.stage} onCancel={() => void cancelActiveTask()} onOpen={() => { setRightMode('chat'); setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); }} onStarted={(result, kind) => startPolling(result.taskId, kind, { imageId: currentImage?.id || null })} onUploaded={setBundle} />
             </ScrollableImageTools>
           </div>
@@ -1984,15 +1989,15 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
                   {canUseTransparentBackground && <button type="button" className={`bg-toggle ${transparentBg ? 'active' : ''}`} disabled={outputFormat === 'jpeg'} title={outputFormat === 'jpeg' ? t('ws.transparentJpeg') : t('ws.transparentTitle')} onClick={() => setTransparentBg((value) => !value)}>{t('ws.transparent')}</button>}
                 </>}
               </div>
-              <button className="send-button" disabled={generating || (!prompt.trim() && !inputImageId)} onClick={() => void send()} aria-label={t('ws.sendAria')}><Icon name="up" size={17} /></button>
+              <button className="send-button" disabled={generating || (!prompt.trim() && !inputImageId) || Boolean(composerCapabilityError)} title={composerCapabilityError ? t(composerCapabilityError) : undefined} onClick={() => void send()} aria-label={t('ws.sendAria')}><Icon name="up" size={17} /></button>
             </div>
             <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => event.target.files?.[0] && void upload(event.target.files[0])} />
           </div>
           </> : <div className="batch-panel">
             <div className="batch-panel-scroll">
             <div className="batch-type-tabs" role="tablist" aria-label={t('ws.batchTypeAria')}>
-              <button type="button" role="tab" aria-selected={batchType === 'edit'} className={batchType === 'edit' ? 'active' : ''} disabled={!batchEditSupported} title={!batchEditSupported ? t('ws.modelNoEditPrompt') : t('ws.tabEditTitleAttr')} onClick={() => setBatchType('edit')}><strong>{t('op.batch_edit')}</strong><small>{t('ws.tabEditSubtitle')}</small></button>
-              <button type="button" role="tab" aria-selected={batchType === 'text'} className={batchType === 'text' ? 'active' : ''} disabled={!batchTextSupported} title={!batchTextSupported ? t('ws.modelNoTextToImage') : t('ws.tabTextTitleAttr')} onClick={() => setBatchType('text')}><strong>{t('op.batch_generate')}</strong><small>{t('ws.tabTextSubtitle')}</small></button>
+              <button type="button" role="tab" aria-selected={batchType === 'edit'} className={batchType === 'edit' ? 'active' : ''} disabled={!imageEditSupported} title={!imageEditSupported ? t('ws.modelNoEditPrompt') : t('ws.tabEditTitleAttr')} onClick={() => setBatchType('edit')}><strong>{t('op.batch_edit')}</strong><small>{t('ws.tabEditSubtitle')}</small></button>
+              <button type="button" role="tab" aria-selected={batchType === 'text'} className={batchType === 'text' ? 'active' : ''} disabled={!imageGenerationSupported} title={!imageGenerationSupported ? t('ws.modelNoTextToImage') : t('ws.tabTextTitleAttr')} onClick={() => setBatchType('text')}><strong>{t('op.batch_generate')}</strong><small>{t('ws.tabTextSubtitle')}</small></button>
             </div>
             {batchType === 'edit'
               ? currentImage
@@ -2043,7 +2048,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
             </div>
             <div className="batch-panel-footer">
               <div className="batch-panel-actions">
-                <button className="button primary" disabled={Boolean(batchValidationError) || batchSubmitting || generating || (batchType === 'edit' && !currentImage)} onClick={() => void submitBatch()}>{batchSubmitting ? t('ws.creatingBatch') : t('ws.startGenerate', { count: batchPromptTab === 'list' ? batchPromptLines.length : batchQuantity })}</button>
+                <button className="button primary" disabled={Boolean(batchValidationError) || batchSubmitting || generating || (batchType === 'edit' ? !currentImage || !imageEditSupported : !imageGenerationSupported)} onClick={() => void submitBatch()}>{batchSubmitting ? t('ws.creatingBatch') : t('ws.startGenerate', { count: batchPromptTab === 'list' ? batchPromptLines.length : batchQuantity })}</button>
               </div>
             </div>
             <input ref={batchImportFileRef} hidden type="file" accept=".txt,text/plain" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void importBatchPromptFile(file); }} />

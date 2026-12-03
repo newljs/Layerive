@@ -49,7 +49,7 @@ The work stays in one project. Each generation or edit creates a version that ca
 
 - **Fusion** — open Fusion at the end of the canvas toolbar to collapse project chat and expand the canvas. Choose Basic fusion (default), Change outfit, Transfer pose, or Group photo in the right sidebar. A prominent Exit fusion button stays at the top of the sidebar and restores project chat and editing. Upload, paste, or select generated project images in the vertical reference list beside the canvas. Adding references keeps the main image in place. Drag a reference onto a target in the main image, or select a reference and click a target; optional instructions can refine the intent. A vision model interprets both images and the drop position before the image model edits them. Invalid references or ambiguous intent stop with an explanation. Requires a vision model and an image service that supports two-image editing. Results become new versions; tasks can be canceled, and failures keep the original and references. Static PNG/JPEG/WebP references are limited to 10MB each.
 - **Text to image** — generate 1–4 images from one prompt. Multiple results belong to the same version, and any candidate can be selected for further editing. Providers that return one image per call are split into multiple requests and may bill each request separately; rate-limited requests retry automatically with backoff. No separate “distinct per image” switch is needed: for multi-image requests, the vision model automatically decides whether the prompt asks for normal same-content candidates or explicit per-image variants such as different emotions or concepts.
-- **Image to image and prompt-based editing** — start from an uploaded, pasted, or historical image and describe the next change. The app chooses the supported output size closest to the source aspect ratio. SenseNova U1.5 Lite requests use a temporary provider-compliant copy without altering the local original.
+- **Image to image and prompt-based editing** — start from an uploaded, pasted, or historical image and describe the next change. The app chooses the supported output size closest to the source aspect ratio. The SenseNova adapter sends a temporary provider-compliant copy without altering the local original.
 - **Batch mode** — the right-hand conversation panel has “对话 / 批量” (chat / batch) mode tabs; picking “批量” defaults to batch text-to-image, and batch mode moves the former batch dialog into the sidebar. Batch workflows now enter through this tab only.
 - **Model logs** — use the workspace header button beside Model configuration to inspect the current project's vision-planning output, generated prompts, sanitized request/response metadata, duration, and errors. Explicit provider reasoning fields are shown when available; API keys, image Base64, and returned image bytes are never stored in these logs.
   - **Batch editing** — use the image currently shown on the canvas as the shared reference, and insert one or more non-editable variable tags directly into a single prompt editor. Choosing 2–50 outputs creates a matrix with one image per row and one input per variable. A template such as “a consistent [head] humanoid wearing [outfit]” can use dog head + red jacket, donkey head + blue jacket, and so on; every row replaces all of its variables while keeping unrelated regions stable. You can also switch to the “提示词列表” (prompt list) tab and import a TXT file with one prompt per line, or paste multiple lines directly: the lines are echoed into an editable list, the line count becomes the output count (2–50 prompts, up to 1000 characters each), and each line is used verbatim as that image's full prompt without variable constraints.
@@ -87,7 +87,7 @@ The workspace header lets you choose image-generation and vision-recognition mod
 
 | Provider | Integration | Typical use |
 | --- | --- | --- |
-| SenseNova | Dedicated request adapter | Text-to-image, image-to-image, prompt editing; official watermark output is disabled by default, and edit inputs are normalized automatically with automatic output sizing |
+| SenseNova | Dedicated request adapter | Defaults to `sensenova-u1.6-lite` with five 2K sizes and 4096×4096 (4K). Supports text-to-image, image-to-image, and prompt editing. Watermarks are disabled by default. The adapter normalizes edit inputs and lets the provider size the edit output automatically |
 | OpenAI-compatible | Images API or compatible gateway | Text-to-image, image-to-image, and prompt editing; exact support depends on the upstream model |
 | Gemini | Native Gemini image API | Gemini Nano Banana and other supported image models |
 | Grok | Native xAI image API | Grok Imagine image models |
@@ -202,10 +202,11 @@ Screenshots are stored in `doc/界面操作截图/` and listed below in workflow
 
 Open **Model configuration** from the home page or workspace:
 
-1. Select **Add image model**, **Add vision model**, or **Add local model**.
+1. Select **Add image model** or **Add vision model**. For local services, select **Local model service** in the connection type field.
 2. Online image models can use a preset (**SenseNova / OpenAI / Gemini / Grok / Custom**) and an image API protocol (OpenAI Images, Gemini Interactions, or Grok Images). Local image and vision models use OpenAI-compatible protocols. Online vision models support **Anthropic Messages / Chat Completions / Responses**, with Chat Completions selected by default.
 3. Enter a display name, Base URL, model name, and capabilities; online services also require an API key, while a local service can leave it empty. Configure only the sizes, output formats, transparency, and image count the service supports. The button beside the API key toggles visibility and can reveal a saved key on demand.
 4. Use **Test connection**, save the model, then set an image model as the default or a vision model as the recognition default.
+5. Drag a saved model by its handle to reorder it within its group, or focus the handle and use the Up and Down arrow keys. The order saves automatically.
 
 | Model type | Supported providers | Primary use |
 | --- | --- | --- |
