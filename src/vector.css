@@ -1,0 +1,63 @@
+.vector-dialog {
+  width: min(920px, 94vw);
+  max-height: 92dvh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 20px 80px #10102038;
+  font-size: 13px;
+}
+.vector-dialog[open] { display: flex; flex-direction: column; }
+.vector-dialog::backdrop { background: #11142788; }
+.vector-dialog header, .vector-dialog footer { display: flex; align-items: center; gap: 12px; padding: 16px 22px; flex-wrap: wrap; }
+.vector-dialog header { border-bottom: 1px solid var(--line); }
+.vector-dialog header > svg, .vector-dialog output { color: var(--accent); }
+.vector-dialog h2 { margin: 0; font-size: 17px; }
+.vector-dialog small { display: block; color: var(--muted); line-height: 1.6; font-size: 12px; }
+.vector-dialog header button { margin-left: auto; }
+.vector-body { display: grid; grid-template-columns: minmax(0,1fr) 305px; overflow: auto; }
+.vector-body section { display: flex; flex-direction: column; align-items: center; gap: 14px; background: var(--canvas); padding: 20px; }
+.vector-stage {
+  position: relative; width: 100%; min-height: 250px; flex: 1; border-radius: 12px; overflow: hidden;
+  background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 20px 20px var(--paper);
+  border: 1px solid var(--line);
+}
+.vector-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.vector-stage span { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); color: white; background: #171923da; border-radius: 20px; padding: 7px 14px; white-space: nowrap; pointer-events: none; }
+.vector-boxes { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vector-boxes rect { fill: #6355ff18; stroke: #725cff; cursor: pointer; }
+.vector-boxes rect.active { fill: #ff993330; stroke: #fa8210; stroke-width: 2; }
+.vector-boxes.drawing, .vector-boxes.drawing rect { touch-action: none; cursor: crosshair; }
+.vector-text { display: grid; gap: 13px; margin-top: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.vector-text select, .vector-text input[type=text] { margin: 0; padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); min-width: 0; }
+.vector-text .vector-format, .vector-text .vector-format label { display: flex; align-items: center; gap: 8px; }
+.vector-text .vector-format input, .vector-text .vector-format label { margin: 0; width: auto; }
+.vector-text .vector-format input[type=color] { width: 46px; height: 30px; cursor: pointer; border: 1px solid var(--line); background: var(--paper); border-radius: 6px; }
+.vector-body:has(.vector-text) .vector-stage { min-height: clamp(300px, 55dvh, 610px); }
+.vector-text button.button { display: block; font-size: 12px; }
+.vector-body fieldset { min-width: 0; margin: 0; padding: 22px; border: 0; }
+.vector-body strong, .vector-body label { display: block; font-weight: 650; margin: 20px 0 9px; }
+.vector-body strong:first-child { margin-top: 0; }
+.vector-options { display: flex; gap: 5px; }
+.vector-options.modes { display: grid; grid-template-columns: 1fr 1fr; }
+.vector-options.modes button:last-child { grid-column: 1 / -1; }
+.vector-options button { flex: 1; padding: 9px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; white-space: nowrap; font-size: 12px; }
+.vector-options button[aria-pressed=true], .vector-options button:enabled:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--paper)); border-color: var(--accent); }
+.vector-dialog button:disabled { opacity: .5; cursor: default; }
+.vector-options + small { margin-top: 9px; }
+.vector-body output { float: right; }
+.vector-body input[type=range] { display: block; width: 100%; margin: 10px 0 0; accent-color: var(--accent); }
+.vector-dialog footer { border-top: 1px solid var(--line); justify-content: flex-end; }
+.vector-dialog footer .button.secondary { display: inline-flex; }
+.vector-dialog footer button:first-child { margin-right: auto; }
+.vector-dialog [role=alert] { padding: 10px 22px; color: #d44949; }
+@media (max-width: 710px) {
+  .vector-body { grid-template-columns: 1fr; }
+  .vector-body section { padding: 12px; gap: 8px; }
+  .vector-stage, .vector-body:has(.vector-text) .vector-stage { min-height: clamp(200px, 38dvh, 340px); }
+  .vector-dialog footer { padding: 12px; gap: 6px; }
+  .vector-dialog footer button { padding: 9px; font-size: 12px; }
+  .vector-dialog footer button:first-child { background: transparent; color: var(--muted); border: 0; padding-inline: 2px; }
+}

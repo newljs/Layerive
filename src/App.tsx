@@ -1,13 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { useLanguage } from './i18n';
+import { MainNavigation, type Destination, type LeaveGuard } from './navigation/MainNavigation';
 import { HomeView } from './HomeView';
+import { WorkflowPage } from './WorkflowPage';
 import { WorkspaceView } from './WorkspaceView';
 import type { ModelConfig, ModelMove, Project } from './types';
 
 const ModelConfigView = lazy(() => import('./ModelConfigView').then(module => ({ default: module.ModelConfigView })));
 
-type View = { name: 'home' } | { name: 'models'; backTo?: string } | { name: 'workspace'; projectId: string };
+type View = { name: 'workflows' } | { name: 'home' } | { name: 'models'; backTo?: string } | { name: 'workspace'; projectId: string };
 
 const VIEW_SESSION_KEY = 'layerive-current-view';
 
@@ -17,6 +19,7 @@ function restoreView(): View {
     if (saved?.name === 'workspace' && typeof saved.projectId === 'string' && saved.projectId) {
       return { name: 'workspace', projectId: saved.projectId };
     }
+    if (saved?.name === 'workflows') return { name: 'workflows' };
     if (saved?.name === 'models') {
       return { name: 'models', backTo: typeof saved.backTo === 'string' && saved.backTo ? saved.backTo : undefined };
     }
@@ -27,6 +30,9 @@ function restoreView(): View {
 export default function App() {
   const { t, tf } = useLanguage();
   const [view, setView] = useState<View>(restoreView);
+  const leaveGuard = useRef<LeaveGuard | null>(null);
+  const navigating = useRef(false);
+  const [DataDialog, setDataDialog] = useState<typeof import('./navigation/DataDialog').default | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [activeModel, setActiveModel] = useState('');
@@ -75,6 +81,30 @@ export default function App() {
       .catch(() => notify(t('app.connectionFailed'), 'error'))
       .finally(() => setLoading(false));
   }, [loadProjects, refreshModels, notify]);
+
+  useEffect(() => {
+    void window.scrollTo(0, 0);
+  }, [view.name]);
+
+  async function navigate(to: Destination) {
+    if (to === view.name || navigating.current) return;
+    navigating.current = true;
+    try {
+      if (leaveGuard.current && !(await leaveGuard.current())) return;
+      if (view.name === 'workspace') void refreshProjects();
+      if (to === 'models') setView({ name: 'models', backTo: view.name === 'workspace' ? view.projectId : undefined });
+      else setView(to === 'home' ? { name: 'home' } : { name: 'workflows' });
+    } finally {
+      navigating.current = false;
+    }
+  }
+
+  async function openData() {
+    try {
+      const { default: Dialog } = await import('./navigation/DataDialog');
+      setDataDialog(() => Dialog);
+    } catch (error) { notify((error as Error).message, 'error'); }
+  }
 
   async function createProject(input: { name: string; description: string }) {
     try {
@@ -150,12 +180,17 @@ export default function App() {
     catch (error) { notify((error as Error).message, 'error'); return ''; }
   }
 
+  const feedback = toast && <div className={`toast ${toast.kind}`} role="status"><span>{toast.kind === 'success' ? '✓' : '!'}</span>{toast.message}</div>;
+
   return (
-    <>
-      {view.name === 'home' && <HomeView projects={projects} loading={loading} onOpen={(projectId) => setView({ name: 'workspace', projectId })} onCreate={createProject} onDelete={deleteProject} onDuplicate={duplicateProject} onImport={importProject} onRefreshProjects={refreshProjects} onModels={() => setView({ name: 'models' })} notify={notify} />}
+    <div className="app-shell">
+      <MainNavigation current={view.name === 'workspace' ? 'home' : view.name} onNavigate={navigate} onData={openData} dataOpen={!!DataDialog} />
+      {view.name === 'workflows' && <WorkflowPage models={models} leaveGuard={leaveGuard} onHome={() => navigate('home')} notify={notify} />}
+      {view.name === 'home' && <HomeView projects={projects} loading={loading} onOpen={(projectId) => setView({ name: 'workspace', projectId })} onCreate={createProject} onDelete={deleteProject} onDuplicate={duplicateProject} onImport={importProject} onRefreshProjects={refreshProjects} onModels={() => navigate('models')} notify={notify} />}
       {view.name === 'models' && <Suspense fallback={null}><ModelConfigView models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} onBack={() => view.backTo ? setView({ name: 'workspace', projectId: view.backTo }) : setView({ name: 'home' })} onSave={saveModel} onDelete={deleteModel} onReorder={reorderModel} onActivate={activateModel} onActivateVision={activateVisionModel} onTestConfig={testModelConfig} onRevealApiKey={revealModelApiKey} /></Suspense>}
-      {view.name === 'workspace' && !loading && <WorkspaceView key={view.projectId} projectId={view.projectId} models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} onBack={() => { setView({ name: 'home' }); void refreshProjects(); }} onModels={() => setView({ name: 'models', backTo: view.projectId })} onProjectChanged={handleProjectChanged} notify={notify} />}
-      {toast && <div className={`toast ${toast.kind}`} role="status"><span>{toast.kind === 'success' ? '✓' : '!'}</span>{toast.message}</div>}
-    </>
+      {view.name === 'workspace' && !loading && <WorkspaceView key={view.projectId} projectId={view.projectId} models={models} activeModel={activeModel} activeVisionModel={activeVisionModel} leaveGuard={leaveGuard} onBack={() => navigate('home')} onModels={() => navigate('models')} onProjectChanged={handleProjectChanged} notify={notify} />}
+      {DataDialog ? <DataDialog onClose={() => setDataDialog(null)} onRefreshProjects={refreshProjects} notify={notify}>{feedback}</DataDialog> : feedback}
+
+    </div>
   );
 }

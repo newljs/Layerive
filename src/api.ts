@@ -1,3 +1,4 @@
+import type { Workflow, WorkflowRun, WorkflowSummary } from './types';
 import { imagePluginForOperation } from './plugins/catalog';
 import type { ImagePluginManifest, ModelMove } from './types';
 import { tf } from './i18n';
@@ -40,7 +41,34 @@ function runImagePlugin(id: string, pluginId: string, input: Record<string, unkn
 
 export type TrashedProject = { id: string; name: string; deletedAt: string; bytes: number };
 
+export type VectorLine = { text: string; rect: NonNullable<TextSegment['rect']>; color: string; bold: boolean };
+export type VectorOptions = {
+  reuseText?: boolean;
+  lines?: VectorLine[];
+  mode: 'auto' | 'logo' | 'ink' | 'art' | 'poster';
+  quality: 'fast' | 'standard' | 'high';
+  detail: number;
+  smooth: number;
+};
+export type VectorResult = {
+  bytes: number;
+  style: Exclude<VectorOptions['mode'], 'auto'> | 'native';
+  svg?: string; signature?: string; preview: string;
+  paths: number; colors: number; width: number; height: number;
+};
+
 export const api = {
+  vectorUrl: (id: string, imageId: string) => `/api/projects/${id}/vectors/${imageId}`,
+  savedVectorText: (id: string, imageId: string, signal: AbortSignal) =>
+    request<{ lines: VectorLine[] }>(`/api/projects/${id}/vectors/${imageId}?text=1`, { signal }),
+  recognizeVectorText: (id: string, imageId: string, visionModelId: string, signal: AbortSignal) =>
+    request<{ segments: VectorLine[]; cached: boolean }>(`/api/projects/${id}/recognize-text`, {
+      method: 'POST', signal, body: JSON.stringify({ imageId, visionModelId, purpose: 'svg' }),
+    }),
+  vectorize: (id: string, imageId: string, options: VectorOptions, preview: boolean, signal: AbortSignal) =>
+    request<VectorResult>(`/api/projects/${id}/vectorize`, { method: 'POST', body: JSON.stringify({ imageId, ...options, preview }), signal }),
+  saveVector: (id: string, imageId: string, { svg, signature }: VectorResult) =>
+    request<ProjectBundle>(`/api/projects/${id}/vectorize/save`, { method: 'POST', body: JSON.stringify({ imageId, svg, signature }) }),
   imagePlugins: () => request<{ plugins: ImagePluginManifest[]; errors?: { directory: string; message: string }[] }>('/api/plugins'),
   runImagePlugin,
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
@@ -119,6 +147,23 @@ export const api = {
   activateVisionModel: (id: string) => request<{ ok: boolean }>(`/api/models/${id}/activate-vision`, { method: 'POST' }),
   testModel: (id: string) => request<{ ok: boolean; latency: number; message: string; code?: string }>(`/api/models/${id}/test`, { method: 'POST' }),
   testModelConfig: (input: Partial<ModelConfig>) => request<{ ok: boolean; latency: number; message: string; code?: string }>('/api/models/test-config', { method: 'POST', body: JSON.stringify(input) }),
+};
+
+const workflowPath = '/api/workflows';
+const runPath = '/api/workflow-runs';
+const workflowPost = <T>(path: string, input: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(input) });
+export const workflowApi = {
+  flows: () => request<{ flows: Workflow[] }>(workflowPath),
+  history: () => request<{ runs: WorkflowSummary[] }>(runPath),
+  save: (flow: Workflow) => workflowPost<Workflow>(flow.id ? workflowPath + '/' + flow.id : workflowPath, flow),
+  delete: (id: string, isRun = false) => request((isRun ? runPath : workflowPath) + '/' + id, { method: 'DELETE' }),
+  create: (flow: Workflow) => workflowPost<WorkflowRun>(runPath, flow),
+  upload: async (id: string, file: File) => workflowPost<WorkflowRun>(runPath + '/' + id + '/inputs', {
+    name: file.name, data: await readFileAsDataUrl(file),
+  }),
+  get: (id: string) => request<WorkflowRun>(runPath + '/' + id),
+  act: (id: string, action: string, index?: number) => workflowPost<WorkflowRun>(runPath + '/' + id + '/' + action, { index }),
+  resultPath: (id: string) => runPath + '/' + id,
 };
 
 export function readFileAsDataUrl(file: File) {

@@ -66,6 +66,41 @@ test('project import validates archive paths and remaps self-contained data', { 
   assert.equal(imported.project.draft.inputImageId, imported.images[0].id);
   assert.notEqual(imported.project.draft.inputImageId, exportedId);
 
+  await t.test('SVG versions survive copy, archive round-trip and backup without a model', async () => {
+    const project = '/projects/' + imported.project.id;
+    const options = { imageId: imported.images[0].id, mode: 'art', quality: 'standard', detail: 7, smooth: 4 };
+    await post(project + '/vectorize', { ...options, quality: 'unbounded' }, 422);
+    const lines = [{ text: '中&<A>', rect: { x: 5, y: 10, width: 90, height: 30 }, color: '#228844', bold: true }];
+    const result = await post(project + '/vectorize', { ...options, lines }, 200);
+    assert.match(result.svg, /<text .*中&amp;&lt;A&gt;<\/text>/);
+    assert.match(result.svg, /viewBox="0 0 24 16"/);
+    assert.match(result.svg, /<path /);
+    const save = { imageId: options.imageId, svg: result.svg, signature: result.signature };
+    await post(project + '/vectorize/save', { ...save, signature: 'bad' }, 422);
+    const version = await post(project + '/vectorize/save', save, 201);
+    assert.equal(version.versions[0].operation, 'vectorize');
+    assert.equal(version.versions[0].inputs[0].id, options.imageId);
+    assert.equal(version.versions[0].parentVersionId, version.versions[1].id);
+    const copy = await post(project + '/duplicate', {}, 201);
+    const zip = await (await fetch(base + '/api' + project + '/export')).arrayBuffer();
+    const restored = await post('/projects/import', { data: Buffer.from(zip).toString('base64') }, 201);
+    for (const item of [version, copy, restored]) {
+      const download = await fetch(base + '/api/projects/' + item.project.id + '/vectors/' + item.project.currentImageId);
+      assert.match(download.headers.get('Content-Disposition'), /attachment/);
+      assert.equal(await download.text(), result.svg);
+      const url = '/projects/' + item.project.id;
+      const imageId = item.project.currentImageId;
+      const saved = await (await fetch(base + '/api' + url + '/vectors/' + imageId + '?text=1')).json();
+      assert.equal(saved.lines[0].text, lines[0].text);
+      saved.lines[0].text = '新标题';
+      const changed = await post(url + '/vectorize', { ...options, imageId, lines: saved.lines, reuseText: true }, 200);
+      assert.equal(changed.svg, result.svg.replace('中&amp;&lt;A&gt;', '新标题'));
+    }
+    const backup = await fetch(base + '/api/backup');
+    assert.equal(backup.status, 200);
+    assert.ok(Buffer.from(await backup.arrayBuffer()).includes(Buffer.from('.png.svg')));
+  });
+
   const missing = await post('/projects/import', {
     data: createZip([{ name: 'project.json', data: Buffer.from(JSON.stringify({
       project: { name: 'missing fixture' },

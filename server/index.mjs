@@ -16,6 +16,9 @@ import { makeDemoPng, makeThumbnailPng, readImageDimensions } from './png.mjs';
 import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVisionEndpoint, isSenseNovaTokenChatEndpoint, normalizeBaseUrl, publicModel, readModels, removeModel, reorderModel, SENSENOVA_IMAGE_SIZES, upsertModel, visionApiFormat, visionEndpoint, writeModels } from './models.mjs';
 import { createZip } from './zip.mjs';
 import { body, httpError } from './http-request.mjs';
+import { signVector, validateVector, vectorize } from './vector.mjs';
+import { createWorkflows } from './workflows/engine.mjs';
+import { positioned, savedLines, vectorTextPrompt } from './vector-text.mjs';
 import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
 import { archivePathWithin, backupArchiveEntries, collectFiles, installBackup, invalidArchive,
   safeArchiveRelative, stageBackup, streamZipResponse, withArchiveTransfer, withUploadedArchive } from './archives.mjs';
@@ -988,12 +991,65 @@ function ensureUploadVersion(projectId, image) {
   return { ...image, version_id: versionId };
 }
 
-async function recognizeImageText(projectId, input) {
+async function readSavedVector(image) {
+  if (image.source_type !== 'vector') throw httpError(404, 'image.notFound', '图片不存在');
+  const file = projectImagePath(image) + '.svg';
+  if ((await stat(file)).size > 5_000_000) throw httpError(422, 'vector.complex', '文件过大');
+  const svg = await readFile(file, 'utf8');
+  validateVector(svg);
+  return svg;
+}
+
+async function saveVectorVersion(projectId, { imageId, svg, signature }) {
+  validateVector(svg);
+  if (signature !== signVector(projectId, imageId, svg)) throw httpError(422, 'vector.invalid', '请重新转换');
+  const { data, info } = await sharp(Buffer.from(svg)).png().toBuffer({ resolveWithObject: true });
+  const id = uid();
+  const version = uid();
+  const relative = 'generated/' + id + '.png';
+  const file = path.join(PROJECTS_ROOT, projectId, relative);
+  try {
+    await writeFile(file, data);
+    await writeFile(file + '.svg', svg);
+    if (restoreInProgress) throw restoringError();
+    projectOrThrow(projectId);
+    db.exec('BEGIN');
+    try {
+      const source = ensureUploadVersion(projectId, imageOrThrow(projectId, imageId));
+      const stamp = now();
+      db.prepare(`INSERT INTO image_versions (id, project_id, parent_version_id, version_number, operation_type, selected_image_id, status, created_at)
+        VALUES (?, ?, ?, (SELECT COALESCE(MAX(version_number),0)+1 FROM image_versions WHERE project_id=?), 'vectorize', ?, 'success', ?)`)
+        .run(version, projectId, source.version_id, projectId, id, stamp);
+      db.prepare("INSERT INTO version_inputs VALUES (?, ?, 'source')").run(version, imageId);
+      db.prepare(`INSERT INTO images (id, project_id, version_id, source_type, file_path, mime_type, width, height, file_size, created_at)
+        VALUES (?, ?, ?, 'vector', ?, 'image/png', ?, ?, ?, ?)`).run(id, projectId, version, relative, info.width, info.height, data.length, stamp);
+      db.prepare('UPDATE projects SET current_image_id=?, current_version_id=?, updated_at=? WHERE id=?').run(id, version, stamp, projectId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  } catch (error) {
+    await Promise.allSettled([rm(file), rm(file + '.svg')]);
+    throw error;
+  }
+  return bundle(projectId);
+}
+
+async function recognizeImageText(projectId, input, signal) {
   projectOrThrow(projectId);
   const config = readModels();
   const visionModel = visionModelOrThrow(config, input.visionModelId);
   const image = imageOrThrow(projectId, input.imageId);
   const fingerprint = visionModelFingerprint(visionModel);
+  const forSvg = input.purpose === 'svg';
+  // Preserve the normal editable-text snapshot, even when it lacks coordinates.
+  const cacheKey = forSvg ? 'svg:' + visionModel.id : visionModel.id;
+  if (forSvg) {
+    const row = db.prepare('SELECT segments_json FROM text_recognitions WHERE image_id = ? AND vision_model_id = ? AND vision_model_fingerprint = ?')
+      .get(image.id, cacheKey, fingerprint);
+    const lines = parseJson(row?.segments_json, null);
+    if (Array.isArray(lines) && lines.length && lines.length <= 100 && lines.every(positioned)) {
+      return { modelName: visionModel.name, segments: lines, cached: true };
+    }
+  }
   const cached = db.prepare(`
     SELECT model_name, segments_json
     FROM text_recognitions
@@ -1004,15 +1060,31 @@ async function recognizeImageText(projectId, input) {
       // An inherited cache may intentionally be empty after the user removes
       // every text segment. Treat that as a valid current-text snapshot rather
       // than calling the vision model again.
-      return { modelName: cached.model_name, segments: textSegments(JSON.stringify({ segments: parseJson(cached.segments_json, []) }), true), cached: true };
+      const segments = textSegments(JSON.stringify({ segments: parseJson(cached.segments_json, []) }), true);
+      if (!forSvg || (segments.length && segments.length <= 100 && segments.every(positioned))) {
+        return { modelName: cached.model_name, segments, cached: true };
+      }
     } catch {
       // A malformed cache must never block editing; replace it with a fresh
       // recognition result below.
       db.prepare('DELETE FROM text_recognitions WHERE image_id = ? AND vision_model_id = ?').run(image.id, visionModel.id);
     }
   }
-  const result = await callVision(visionModel, image, '识别图片内所有可编辑的可见文字，并按视觉区域分段。返回严格 JSON：{"segments":[{"id":"text-1","text":"原始文字","context":"文字所在位置、字号、颜色、排版和附近视觉元素的简短描述"}]}。不要遗漏文字；不要翻译、改写或解释；不要返回 Markdown。', null, { projectId, operationType: 'recognize_text', phase: '文字识别' });
-  const segments = textSegments(result);
+  const prompt = forSvg ? vectorTextPrompt : '识别图片内所有可编辑的可见文字，并按视觉区域分段。返回严格 JSON：{"segments":[{"id":"text-1","text":"原始文字","context":"文字所在位置、字号、颜色、排版和附近视觉元素的简短描述"}]}。不要遗漏文字；不要翻译、改写或解释；不要返回 Markdown。';
+  const result = await callVision(visionModel, image, prompt, signal, { projectId, operationType: 'recognize_text', phase: forSvg ? 'SVG 文字与位置识别' : '文字识别' }, forSvg ? { maxOutputTokens: 8192 } : {});
+  signal?.throwIfAborted();
+  let segments;
+  if (forSvg) {
+    const parsed = parseVisionJson(result);
+    const entries = Array.isArray(parsed) ? parsed : parsed?.segments;
+    if (!Array.isArray(entries) || !entries.length || entries.length > 100 || !entries.every(positioned)) {
+      throw httpError(422, 'vector.noText', '未获得有效的逐行文字和位置，请手动框选或更换视觉模型');
+    }
+    segments = entries.map(({ text, rect, color, bold }) => ({
+      text, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      color: typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '#111111', bold: bold === true,
+    }));
+  } else segments = textSegments(result);
   db.prepare(`
     INSERT INTO text_recognitions (image_id, vision_model_id, vision_model_fingerprint, model_name, segments_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -1021,7 +1093,7 @@ async function recognizeImageText(projectId, input) {
       model_name = excluded.model_name,
       segments_json = excluded.segments_json,
       created_at = excluded.created_at
-  `).run(image.id, visionModel.id, fingerprint, visionModel.name, JSON.stringify(segments), now());
+  `).run(image.id, cacheKey, fingerprint, visionModel.name, JSON.stringify(segments), now());
   return { modelName: visionModel.name, segments, cached: false };
 }
 
@@ -2361,6 +2433,7 @@ function projectArchiveEntries(projectId, includeImages) {
       const absolute = projectImagePath(image);
       if (!existsSync(absolute)) continue;
       entries.push({ name: `files/${image.file_path.replaceAll('\\', '/')}`, absolute });
+      if (image.source_type === 'vector') entries.push({ name: 'files/' + image.file_path.replaceAll('\\', '/') + '.svg', absolute: absolute + '.svg' });
     }
   }
   return entries;
@@ -2395,6 +2468,11 @@ async function importProjectZip(entries) {
       const absolute = archivePathWithin(stageRoot, relative, '项目图片路径');
       mkdirSync(path.dirname(absolute), { recursive: true });
       await entries.extract(entry, absolute);
+      if (image.source_type === 'vector') {
+        const svg = await entries.text(entry + '.svg', 5_000_000);
+        validateVector(svg);
+        await writeFile(absolute + '.svg', svg);
+      }
     }
     for (const folder of ['uploads', 'generated', 'thumbnails', 'temp', 'extracts']) mkdirSync(path.join(stageRoot, folder), { recursive: true });
     await renameWithRetry(stageRoot, targetRoot);
@@ -2490,6 +2568,7 @@ async function serveFile(req, res, pathname, searchParams) {
   const absolute = path.resolve(PROJECTS_ROOT, relative);
   if (!absolute.startsWith(PROJECTS_ROOT + path.sep) || !existsSync(absolute)) return json(res, 404, { error: '图片不存在' });
   const extension = path.extname(absolute).toLowerCase();
+  if (extension === '.svg') return json(res, 404, { error: '请通过项目下载 SVG' });
   const mime = extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg' : extension === '.webp' ? 'image/webp' : 'image/png';
   let payloadPath = absolute;
   const width = Math.min(2048, Math.max(0, Number(searchParams.get('w')) || 0));
@@ -2527,7 +2606,14 @@ async function serveApp(res, pathname) {
   if (!absolute.startsWith(DIST_ROOT + path.sep) || !existsSync(absolute)) absolute = path.join(DIST_ROOT, 'index.html');
   if (!existsSync(absolute)) return json(res, 404, { error: '前端尚未构建，请先运行 npm run build', code: 'api.distMissing', params: {} });
   const extension = path.extname(absolute).toLowerCase();
-  const mime = extension === '.html' ? 'text/html; charset=utf-8' : extension === '.js' ? 'text/javascript; charset=utf-8' : extension === '.css' ? 'text/css; charset=utf-8' : extension === '.png' ? 'image/png' : 'application/octet-stream';
+  const mime = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.webmanifest': 'application/manifest+json',
+  }[extension] || 'application/octet-stream';
   res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': extension === '.html' ? 'no-cache' : 'public, max-age=31536000' });
   res.end(await readFile(absolute));
 }
@@ -2594,6 +2680,13 @@ async function testModelConnection(model) {
   return { ok: true, latency: Date.now() - started, message: '连接成功', code: 'msg.testOk' };
 }
 
+const workflowRoute = createWorkflows({
+  json, trackTask, restoring: () => restoreInProgress,
+  visionModelOrThrow, imageOptions, callVision, parseVisionJson, providerInputBytes,
+  preparePluginGeneration, finishPluginOutput, normalizeGenerationParams, prepareEditCanvas,
+  isSenseNovaImageModel, callImageWithRetry, verifiedImageOutput,
+});
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return json(res, 204, {});
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -2603,6 +2696,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/') || pathname.startsWith('/files/') || pathname.startsWith('/gallery-files/')) assertLocalUiRequest(req);
     if (restoreInProgress && pathname !== '/api/backup/restore' && pathname !== '/api/health') throw restoringError();
     if (requestToken) activeServiceRequests.add(requestToken);
+    if (/^\/api\/(workflows|workflow-runs)(\/|$)/.test(pathname)) return await workflowRoute(req, res, pathname, url);
     if (pathname.startsWith('/files/') && req.method === 'GET') return await serveFile(req, res, pathname, url.searchParams);
     if (pathname.startsWith('/gallery-files/') && req.method === 'GET') return await serveGalleryFile(res, pathname);
     if (pathname === '/api/health' && req.method === 'GET') return json(res, 200, { ok: true, storage: 'local-sqlite' });
@@ -2698,6 +2792,34 @@ const server = http.createServer(async (req, res) => {
       return await withArchiveTransfer(directory => streamZipResponse(res, projectArchiveEntries(project.id, includeImages), path.join(directory, 'project.zip'), `pixelflow-${project.name.length < 24 ? encodeURIComponent(project.name) : project.id.slice(0, 8)}.zip`));
     }
 
+    const vectorMatch = pathname.match(/^\/api\/projects\/([^/]+)\/vectorize(\/save)?$/);
+    if (vectorMatch && req.method === 'POST') {
+      const projectId = vectorMatch[1];
+      const input = await body(req);
+      projectOrThrow(projectId);
+      const image = imageOrThrow(projectId, input.imageId);
+      if (vectorMatch[2]) return json(res, 201, await saveVectorVersion(projectId, input));
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      if (res.destroyed) return;
+      const savedSvg = input.reuseText === true ? await readSavedVector(image) : undefined;
+      const result = await vectorize(projectImagePath(image), input, controller.signal, savedSvg).catch(error => {
+        if (!controller.signal.aborted) throw error;
+      });
+      if (!result) return;
+      const signature = result.svg && signVector(projectId, image.id, result.svg);
+      return json(res, 200, { ...result, signature });
+    }
+    const svgMatch = pathname.match(/^\/api\/projects\/([^/]+)\/vectors\/([^/]+)$/);
+    if (svgMatch && req.method === 'GET') {
+      projectOrThrow(svgMatch[1]);
+      const image = imageOrThrow(svgMatch[1], svgMatch[2]);
+      const svg = await readSavedVector(image);
+      if (url.searchParams.get('text') === '1') return json(res, 200, { lines: savedLines(svg, image.width, image.height) });
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Disposition': 'attachment; filename="layerive.svg"', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+      return res.end(svg);
+    }
+
     const uploadMatch = pathname.match(/^\/api\/projects\/([^/]+)\/images$/);
     if (uploadMatch && req.method === 'POST') {
       const projectId = uploadMatch[1];
@@ -2737,7 +2859,13 @@ const server = http.createServer(async (req, res) => {
         : startGeneration(generateMatch[1], { ...input, autoPromptMode: true }));
     }
     const recognizeTextMatch = pathname.match(/^\/api\/projects\/([^/]+)\/recognize-text$/);
-    if (recognizeTextMatch && req.method === 'POST') return json(res, 200, await recognizeImageText(recognizeTextMatch[1], await body(req)));
+    if (recognizeTextMatch && req.method === 'POST') {
+      const input = await body(req);
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      if (res.destroyed) return;
+      return json(res, 200, await recognizeImageText(recognizeTextMatch[1], input, controller.signal));
+    }
     if (pathname === '/api/plugins' && req.method === 'GET') return json(res, 200, { plugins: imagePlugins.list(), errors: recipeLoadErrors });
     const pluginMatch = pathname.match(/^\/api\/projects\/([^/]+)\/plugins\/([^/]+)\/run$/);
     if (pluginMatch && req.method === 'POST') {

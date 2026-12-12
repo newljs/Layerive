@@ -5,13 +5,16 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const source = path.resolve(root, process.argv[2] || 'public/app-icon.svg');
+const master = path.join(root, 'public/app-icon.svg');
+const source = path.resolve(root, process.argv[2] || master);
 const output = path.resolve(root, process.argv[3] || 'public/icons');
 const svg = await readFile(source);
+// The 32-unit mark has wider gaps and a larger sun for small launchers.
+const compact = source === master ? await readFile(path.join(root, 'public/favicon.svg')) : svg;
 await mkdir(output, { recursive: true });
 
 async function render(size) {
-  return sharp(svg, { density: 384 }).resize(size, size).png().toBuffer();
+  return sharp(size <= 32 ? compact : svg, { density: 384 }).resize(size, size).png().toBuffer();
 }
 
 for (const size of [16, 32, 180, 192, 512]) {
@@ -20,10 +23,10 @@ for (const size of [16, 32, 180, 192, 512]) {
 
 // Maskable launchers need an opaque full-bleed background; keep this separate
 // from desktop icons, whose corners must remain transparent.
-const maskableSvg = svg.toString().replace(
-  '<rect x="16" y="16" width="480" height="480" rx="100"',
-  '<rect x="0" y="0" width="512" height="512"',
-);
+const maskableSvg = svg.toString().replace(' clip-path="url(#tileBounds)"', '');
+if (source === master && maskableSvg === svg.toString()) {
+  throw new Error('The app icon must keep the tileBounds clip separate from its full-bleed background.');
+}
 await writeFile(path.join(output, 'icon-maskable-512.png'),
   await sharp(Buffer.from(maskableSvg), { density: 384 }).resize(512, 512).png().toBuffer());
 

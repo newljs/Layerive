@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import sharp from 'sharp';
+import { createZip, readZip } from './zip.mjs';
+import { templates, nodes, problem } from './workflows/catalog.mjs';
+
+const step = (type, value = '') => ({ type, value });
+const local = { name: '旋转缩放', auto: true, steps: [step('rotate', '90'), step('resize', '1024')], format: 'webp' };
+test('workflow catalog validates combinations and every shipped template', () => {
+  for (const spec of templates) {
+    const steps = spec.steps.map((type, i) =>
+      step(type, spec.values?.[i] || (type === 'prompt' ? 'test' : Object.keys(nodes[type].choices)[0])),
+    );
+    assert.equal(problem({ ...local, format: spec.format, steps }), null);
+  }
+  assert.equal(problem({ ...local, steps: [step('ocr')] }), 'ocr');
+  assert.equal(problem({ ...local, steps: [step('vector', 'auto')] }), 'vector');
+  assert.equal(problem({ ...local, steps: [step('constructor')] }), 'invalid');
+  assert.equal(problem({ ...local, steps: [step('resize', '20')] }), 'invalid');
+});
+
+test(
+  'isolated workflows: CRUD, trial, AI checkpoints, cancellation, SVG, ZIP and restore',
+  { timeout: 60000 },
+  async (t) => {
+    const root = path.resolve(import.meta.dirname, '..');
+    await mkdir(path.join(root, 'work'), { recursive: true });
+    const fixture = await mkdtemp(path.join(root, 'work', 'workflow-test-'));
+    const config = path.join(fixture, 'config');
+    await mkdir(config);
+    await writeFile(
+      path.join(config, 'models.json'),
+      JSON.stringify({ models: [], active_model: '', active_vision_model: '' }),
+    );
+    const png = await sharp({ create: { width: 96, height: 96, channels: 3, background: '#335577' } })
+      .png()
+      .toBuffer();
+    const square = await sharp(png)
+      .extend({ top: 16, bottom: 16, left: 16, right: 16, background: '#00000000' })
+      .png()
+      .toBuffer();
+    let calls = 0,
+      failAt = 0,
+      block,
+      transparent = false;
+    const provider = http.createServer(async (req, res) => {
+      for await (const chunk of req) void chunk;
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/images/edits') {
+        calls++;
+        if (calls === failAt) {
+          res.statusCode = 400;
+          return res.end('{"error":{"message":"private test error"}}');
+        }
+        await block;
+        return res.end(JSON.stringify({ data: [{ b64_json: (transparent ? square : png).toString('base64') }] }));
+      }
+      const content = JSON.stringify({
+        applicable: true,
+        edit_prompt: 'colorize',
+        keep_subjects: ['product'],
+        segments: [{ text: '工作流', color: '#ffffff', rect: { x: 10, y: 10, width: 70, height: 20 } }],
+      });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+    provider.listen(0, '127.0.0.1');
+    await once(provider, 'listening');
+    t.after(() => {
+      provider.closeAllConnections();
+      provider.close();
+    });
+    let base,
+      child,
+      logs = '';
+    async function boot() {
+      logs = '';
+      child = spawn(process.execPath, ['server/index.mjs'], {
+        cwd: root,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          LAYERIVE_ELECTRON: '1',
+          LAYERIVE_DATA_ROOT: path.join(fixture, 'data'),
+          LAYERIVE_CONFIG_ROOT: config,
+          PIXELFLOW_API_PORT: '0',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      for (const stream of [child.stdout, child.stderr])
+        stream.on('data', (chunk) => {
+          logs += chunk;
+        });
+      const deadline = Date.now() + 15000;
+      while (!/127\.0\.0\.1:\d+/.test(logs) && Date.now() < deadline && child.exitCode === null) await sleep(30);
+      base = logs.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+      assert.ok(base, logs);
+      base += '/api';
+    }
+    t.after(async () => {
+      if (child?.exitCode === null) {
+        const exit = once(child, 'exit');
+        child.kill();
+        await exit;
+      }
+    });
+    await boot();
+    async function send(route, data, status = 200, method = 'POST') {
+      const res = await fetch(
+        base + route,
+        data === undefined ? {} : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
+      );
+      const json = await res.json();
+      assert.equal(res.status, status, JSON.stringify(json) + ' ' + logs.slice(-600));
+      return json;
+    }
+    async function binary(route) {
+      const res = await fetch(base + route);
+      assert.equal(res.status, 200, logs);
+      return Buffer.from(await res.arrayBuffer());
+    }
+    const input = { name: '测试.png', data: png.toString('base64') };
+    async function draft(flow, count = 1) {
+      const { id } = await send('/workflow-runs', flow, 201);
+      const route = '/workflow-runs/' + id;
+      for (let n = 0; n < count; n++) await send(route + '/inputs', input);
+      return route;
+    }
+    async function finish(route, status = 'completed', action = 'start', data = {}) {
+      await send(route + '/' + action, data);
+      const deadline = Date.now() + 14000;
+      let run;
+      do {
+        await sleep(40);
+        run = await send(route);
+      } while (run.status === 'running' && Date.now() < deadline);
+      assert.equal(run.status, status, JSON.stringify(run) + ' ' + logs.slice(-600));
+      return run;
+    }
+    await send('/workflows', { ...local, steps: [] }, 400);
+    const saved = await send('/workflows', { ...local, apiKey: 'never store' }, 201);
+    assert.equal(saved.apiKey, undefined);
+    await send('/workflows/' + saved.id, { ...saved, name: 'copy' });
+    assert.equal((await send('/workflows')).flows[0].name, 'copy');
+    const batch = await draft(saved, 2);
+    await send(batch + '/inputs', { data: 'corrupt' }, 400);
+    await send('/workflows/' + saved.id, {}, 200, 'DELETE');
+    const trial = await finish(batch, 'trial', 'trial');
+    assert.equal(trial.completed, 1);
+    assert.equal(trial.items[1].status, 'waiting');
+    assert.equal(trial.flow.name, local.name);
+    await finish(batch, 'completed', 'resume');
+    const files = readZip(await binary(batch + '/zip'));
+    assert.equal(files.size, 2);
+    assert.equal((await sharp([...files.values()][0]).metadata()).format, 'webp');
+    await send(batch + '/start', {}, 409);
+    await send(batch + '/files/9/0/png', undefined, 404);
+    const ai = { ...local, steps: [step('prompt', 'fix'), step('enhance')] };
+    await send('/workflow-runs', ai, 400);
+    const baseUrl = 'http://127.0.0.1:' + provider.address().port + '/v1';
+    await send(
+      '/models',
+      {
+        name: 'image',
+        model: 'test',
+        provider: 'local',
+        type: 'image',
+        baseUrl,
+        capabilities: ['edit_prompt'],
+        transparentBackground: true,
+      },
+      201,
+    );
+    await send(
+      '/models',
+      { name: 'vision', model: 'vision', provider: 'local', type: 'vision', baseUrl, apiFormat: 'chat_completions' },
+      201,
+    );
+    failAt = 2;
+    const retry = await draft(ai, 2);
+    const partial = await finish(retry, 'partial');
+    assert.equal(partial.completed, 1, JSON.stringify(partial));
+    assert.equal(partial.items[0].files.length, 2);
+    assert.ok(!JSON.stringify(partial).includes('private test error'));
+    assert.equal(calls, 4);
+    await finish(retry, 'completed', 'retry', { index: 0 });
+    assert.equal(calls, 5);
+    let release;
+    block = new Promise((resolve) => {
+      release = resolve;
+    });
+    const paused = await draft(ai);
+    await send(paused + '/start', {});
+    await send(paused + '/start', {}, 409);
+    await send(paused, {}, 409, 'DELETE');
+    await send(paused + '/pause', {});
+    release();
+    const waitState = async (status) => {
+      for (let i = 0; i < 150; i++) {
+        const state = await send(paused);
+        if (state.status === status) return state;
+        await sleep(20);
+      }
+      assert.fail(logs);
+    };
+    assert.equal((await waitState('paused')).items[0].files.length, 2);
+    block = new Promise((resolve) => {
+      release = resolve;
+    });
+    await send(paused + '/resume', {});
+    await send(paused + '/cancel', {});
+    release();
+    await waitState('canceled');
+    await finish(paused, 'completed', 'resume');
+    await finish(await draft({ ...ai, steps: [step('colorize', 'natural'), step('enhance')] }));
+    transparent = true;
+    await finish(
+      await draft({
+        ...local,
+        steps: [step('remove'), step('square', '1024'), step('background', 'white')],
+        format: 'jpeg',
+      }),
+    );
+    const vector = await draft({ ...local, steps: [step('ocr'), step('vector', 'poster')], format: 'svg+png' });
+    await finish(vector);
+    const svg = await binary(vector + '/files/0/2/svg');
+    assert.match(svg.toString(), /<text .*工作流<\/text>/);
+    assert.equal(readZip(await binary(vector + '/zip')).size, 2);
+    assert.equal((await send('/projects')).projects.length, 0);
+    const backup = await binary('/backup');
+    const entries = readZip(backup);
+    const asset = [...entries].find(([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(svg));
+    assert.ok(asset);
+    const restore = (bytes) =>
+      fetch(base + '/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: bytes });
+    const invalid = Buffer.alloc(svg.length, 32);
+    entries.set(asset[0], invalid);
+    const tampered = createZip([...entries].map(([name, data]) => ({ name, data })));
+    const rejected = await restore(tampered);
+    assert.equal(rejected.status, 422);
+    assert.equal((await rejected.json()).code, 'vector.invalid');
+    entries.delete(asset[0]);
+    const incomplete = createZip([...entries].map(([name, data]) => ({ name, data })));
+    assert.equal((await restore(incomplete)).status, 400);
+    await send(vector, {}, 200, 'DELETE');
+    assert.equal((await restore(backup)).status, 200);
+    if (child.exitCode === null) await once(child, 'exit');
+    assert.equal(child.exitCode, 75);
+    await boot();
+    assert.deepEqual(await binary(vector + '/files/0/2/svg'), svg);
+    transparent = false;
+    block = new Promise((resolve) => {
+      release = resolve;
+    });
+    const interrupted = await draft({ ...ai, steps: [step('grayscale'), step('enhance')] });
+    const before = calls;
+    await send(interrupted + '/start', {});
+    for (let n = 0; n < 150 && calls === before; n++) await sleep(20);
+    assert.equal(calls, before + 1);
+    const stopped = once(child, 'exit');
+    child.kill();
+    await stopped;
+    release();
+    await boot();
+    const state = await send(interrupted);
+    assert.equal(state.status, 'interrupted');
+    assert.equal(state.items[0].files.length, 2);
+    await finish(interrupted, 'completed', 'resume');
+  },
+);

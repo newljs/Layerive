@@ -4,13 +4,14 @@
 import type { CSSProperties } from 'react';
 
 export type IconName =
-  | 'grid' | 'list' | 'models' | 'data' | 'settings' | 'search' | 'plus' | 'minus'
+  | 'vector' | 'grid' | 'list' | 'models' | 'data' | 'settings' | 'search' | 'plus' | 'minus'
   | 'close' | 'star' | 'starFilled' | 'duplicate' | 'export' | 'image' | 'branch'
   | 'tree' | 'up' | 'down' | 'left' | 'sparkle' | 'box' | 'edit' | 'download' | 'gallery' | 'extract'
   | 'sun' | 'moon' | 'sliders' | 'logs' | 'eye' | 'eyeOff' | 'github' | 'trash' | 'background'
   | 'layers' | 'shirt' | 'pose' | 'users' | 'check' | 'gem' | 'home' | 'grip';
 
 const paths: Record<IconName, React.ReactNode> = {
+  vector: <><rect x="2" y="14" width="4" height="4" rx="1"/><rect x="18" y="14" width="4" height="4" rx="1"/><rect x="10" y="5" width="4" height="4" rx="1"/><path d="M4 14Q4 8 10 7m4 0q6 1 6 7M3 7h7m4 0h7"/></>,
   grip: <path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" strokeWidth="3" />,
   home: <><path d="m3 11 9-8 9 8M5 10v11h14V10M9 21v-7h6v7" /></>,
   gem: <><path d="m3 9 4-5h10l4 5-9 12L3 9ZM3 9h18M7 4l5 17 5-17" /></>,

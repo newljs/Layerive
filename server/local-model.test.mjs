@@ -33,7 +33,9 @@ test('local services: persistence, optional auth, image generation/editing and v
       await waitForImage;
       return res.end(JSON.stringify({ data: [{ b64_json: imageBytes.toString('base64') }] }));
     }
-    const content = JSON.stringify({ segments: [{ id: 'title', text: 'Local text', context: 'center' }] });
+    const content = JSON.stringify({ segments: body.includes('供 SVG 排版')
+      ? [{ text: '数字课堂', rect: { x: 5, y: 10, width: 90, height: 20 }, bold: true, color: '#3399cc' }]
+      : [{ id: 'title', text: 'Local text', context: 'center' }] });
     if (req.url === '/v1/responses') return res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }));
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   });
@@ -124,6 +126,14 @@ test('local services: persistence, optional auth, image generation/editing and v
   assert.equal(calls.at(-1).url, '/v1/images/generations');
   const recognized = await request(`/projects/${project.id}/recognize-text`, { imageId, visionModelId: visionModel.id });
   assert.equal(recognized.segments[0].text, 'Local text');
+  const svgRequest = { imageId, visionModelId: visionModel.id, purpose: 'svg' };
+  const located = await request(`/projects/${project.id}/recognize-text`, svgRequest);
+  assert.equal(located.segments[0].color, '#3399cc');
+  assert.equal(located.segments[0].rect.x, 5);
+  const callCount = calls.length;
+  assert.ok((await request(`/projects/${project.id}/recognize-text`, svgRequest)).cached);
+  assert.equal((await request(`/projects/${project.id}/recognize-text`, { imageId, visionModelId: visionModel.id })).segments[0].text, 'Local text');
+  assert.equal(calls.length, callCount);
   assert.ok(calls.some(c => c.url === '/v1/chat/completions' && c.body.includes('image_url')));
   const { model: responsesModel } = await request('/models', { ...visionInput, apiFormat: 'responses' }, 201);
   assert.equal((await request(`/projects/${project.id}/recognize-text`, { imageId, visionModelId: responsesModel.id })).segments[0].text, 'Local text');

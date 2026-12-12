@@ -12,12 +12,16 @@ COPY src ./src
 COPY public ./public
 COPY scripts/make-icons.mjs ./scripts/make-icons.mjs
 COPY server/plugins/catalog.json ./server/plugins/catalog.json
+COPY server/workflows/catalog.* ./server/workflows/
 COPY server/sensenova-image-preset.json ./server/sensenova-image-preset.json
 COPY server/image-model-variants.json ./server/image-model-variants.json
 RUN npm run build
 RUN npm prune --omit=dev --no-audit --no-fund
 
 FROM library/node:24-alpine AS runtime
+
+# Sharp renders saved SVG text into the canvas PNG using system fonts.
+RUN apk add --no-cache fontconfig font-noto-cjk
 
 WORKDIR /app
 ENV NODE_ENV=production \

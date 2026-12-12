@@ -1,3 +1,29 @@
+import type { Kind as WorkflowKind } from '../server/workflows/catalog.mjs';
+
+export type WorkflowStep = { type: WorkflowKind; value: string };
+export type Workflow = {
+  id?: string;
+  name: string;
+  steps: WorkflowStep[];
+  format: string;
+  auto: boolean;
+  modelId: string;
+  visionModelId: string;
+};
+export type WorkflowSummary = {
+  id: string;
+  flow: Workflow;
+  status: 'draft' | 'running' | 'paused' | 'trial' | 'interrupted' | 'canceled' | 'partial' | 'completed';
+  updatedAt: string;
+  trial: boolean;
+  pausing: boolean;
+  count: number;
+  completed: number;
+};
+export type WorkflowRun = WorkflowSummary & {
+  items: { name: string; status: 'waiting' | 'running' | 'failed' | 'done'; error?: string; files: string[][] }[];
+};
+
 export type ExtractionMode = 'selection' | 'clothing' | 'accessory' | 'pattern' | 'background';
 export type ImagePluginSnapshot = { id: string; version: string; apiVersion: number };
 export type ImagePluginManifest = ImagePluginSnapshot & {
@@ -62,7 +88,7 @@ export type ProjectImage = {
   projectId: string;
   versionId: string | null;
   taskId: string | null;
-  sourceType: 'upload' | 'generated' | 'edited' | 'mask' | 'extract' | 'local_reference' | 'local_composite' | 'fusion_reference';
+  sourceType: 'vector' | 'upload' | 'generated' | 'edited' | 'mask' | 'extract' | 'local_reference' | 'local_composite' | 'fusion_reference';
   url: string;
   mimeType: string;
   width: number | null;

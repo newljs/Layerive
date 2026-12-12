@@ -1,6 +1,6 @@
 import { storageGet, storageSet } from './localPreferences';
 import { useMemo, useRef, useState } from 'react';
-import { api, type TrashedProject } from './api';
+import { api } from './api';
 import { Icon } from './Icon';
 import { useConfirm } from './ConfirmDialog';
 import { LanguageToggle, useLanguage, type Language } from './i18n';
@@ -30,16 +30,10 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
   const [filter, setFilter] = useState<'all' | 'recent' | 'favorite'>('all');
   const [viewMode, setViewMode] = useState<'card' | 'list'>(() => (storageGet('pixelflow.view-mode') === 'list' ? 'list' : 'card'));
   const [createOpen, setCreateOpen] = useState(false);
-  const [dataOpen, setDataOpen] = useState(false);
-  const [trash, setTrash] = useState<TrashedProject[] | null>(null);
-  const [trashLoading, setTrashLoading] = useState(false);
-  const [trashPending, setTrashPending] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
-  const restoreRef = useRef<HTMLInputElement>(null);
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -97,53 +91,6 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
     } finally { setCreating(false); }
   }
 
-  async function restore(file: File) {
-    try {
-      await confirm({
-        title: t('home.restoreTitle'),
-        message: t('home.restoreConfirm'),
-        detail: t('confirm.backupFile', { name: file.name }),
-        confirmLabel: t('confirm.restore'),
-        icon: 'data',
-        onConfirm: async () => {
-          setRestoring(true);
-          try {
-            await api.restoreBackup(file);
-            notify(t('home.restoreDone'), 'success');
-            setDataOpen(false);
-            window.setTimeout(() => window.location.reload(), 2500);
-          } finally { setRestoring(false); }
-        },
-      });
-    } finally {
-      if (restoreRef.current) restoreRef.current.value = '';
-    }
-  }
-
-  async function loadTrash() {
-    setTrashLoading(true);
-    try { setTrash((await api.listTrashedProjects()).projects); }
-    catch (error) { notify((error as Error).message, 'error'); }
-    finally { setTrashLoading(false); }
-  }
-
-  async function updateTrash(project: TrashedProject, permanently: boolean) {
-    setTrashPending(project.id);
-    try {
-      if (permanently) await api.purgeProject(project.id);
-      else await api.restoreProject(project.id);
-      setTrash(current => current?.filter(item => item.id !== project.id) ?? null);
-      notify(t(permanently ? 'home.purgeDone' : 'home.restoreProjectDone'));
-      if (!permanently) await onRefreshProjects();
-    } catch (error) {
-      if (permanently) throw error;
-      notify((error as Error).message, 'error');
-    } finally { setTrashPending(null); }
-  }
-
-  const trashSize = new Intl.NumberFormat(localeFor(language), {
-    style: 'unit', unit: 'megabyte', maximumFractionDigits: 1,
-  });
   const projectActions = (project: Project) => (
     <>
       <button className={`star-button ${project.isFavorite ? 'active' : ''}`} title={project.isFavorite ? t('home.unfavorite') : t('home.favorite')} onClick={() => void toggleFavorite(project)}><Icon name={project.isFavorite ? 'starFilled' : 'star'} size={16} /></button>
@@ -155,25 +102,7 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
   );
 
   return (
-    <main className="app-shell">
-      <aside className="side-nav">
-        <div className="brand-mark" aria-label="Layerive">
-          <svg viewBox="0 0 512 512" width="24" height="24" aria-hidden="true">
-            <g fill="#ffffff">
-              <path d="M122 164 a30 30 0 0 1 30-30 h164 a30 30 0 0 1 30 30 v158 a30 30 0 0 1-30 30 h-164 a30 30 0 0 1-30-30 Z" opacity=".42"/>
-              <path d="M166 206 a30 30 0 0 1 30-30 h164 a30 30 0 0 1 30 30 v142 a30 30 0 0 1-30 30 h-164 a30 30 0 0 1-30-30 Z"/>
-              <path d="m203 316 48-52 36 34 40-49 45 67 Z" fill="#6d55f7"/>
-              <circle cx="341" cy="230" r="16" fill="#6d55f7"/>
-            </g>
-          </svg>
-        </div>
-        <nav aria-label={t('home.navMain')}>
-          <button className="nav-icon active" aria-label={t('home.navProjects')}><Icon name="grid" size={19} /></button>
-          <button className="nav-icon" aria-label={t('home.navModels')} onClick={onModels}><Icon name="models" size={19} /></button>
-          <button className="nav-icon" aria-label={t('home.navData')} onClick={() => { setTrash(null); setDataOpen(true); }}><Icon name="data" size={19} /></button>
-        </nav>
-      </aside>
-
+    <main>
       <section className="home-content">
         <header className="topbar">
           <div><p className="eyebrow">{t('home.eyebrow')}</p><h1>{t('home.myProjects')}</h1></div>
@@ -259,12 +188,6 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
         if (file) void onImport(file);
         event.target.value = '';
       }} />
-      <input ref={restoreRef} hidden type="file" accept=".zip" onChange={(event) => {
-        const file = event.target.files?.[0];
-        if (file) void restore(file);
-        event.target.value = '';
-      }} />
-
       {createOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}>
           <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-title">
@@ -292,44 +215,6 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
         </div>
       )}
 
-      {dataOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setDataOpen(false)}>
-          <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="data-title">
-            <div className="modal-heading"><div><p className="eyebrow">DATA</p><h2 id="data-title">{t('home.dataTitle')}</h2></div><button className="icon-button" onClick={() => setDataOpen(false)}><Icon name="close" size={16} /></button></div>
-            <div className="modal-body data-actions">
-              <article>
-                <h3>{t('home.backupTitle')}</h3>
-                <p>{t('home.backupDesc')}</p>
-                <button className="button secondary" onClick={() => api.downloadBackup()}>{t('home.backupAction')}</button>
-              </article>
-              <article>
-                <h3>{t('home.restoreTitle')}</h3>
-                <p>{t('home.restoreDesc')}</p>
-                <button className="button secondary" disabled={restoring} onClick={() => restoreRef.current?.click()}>{restoring ? t('home.restoring') : t('home.restoreAction')}</button>
-              </article>
-              <article className="trash-section">
-                <h3>{t('home.trashTitle')}</h3>
-                {trash === null && <button className="button secondary" disabled={trashLoading} onClick={() => void loadTrash()}>
-                  {t(trashLoading ? 'home.trashLoading' : 'home.trashLoad')}
-                </button>}
-                {trash?.length === 0 && <p>{t('home.trashEmpty')}</p>}
-                {trash?.map(project => <div className="trash-project" key={project.id}>
-                  <div><strong>{project.name}</strong><p>{formatUpdated(project.deletedAt)} · {trashSize.format(project.bytes / 1_000_000)}</p></div>
-                  <div className="trash-actions">
-                    <button className="button secondary" disabled={trashPending !== null} onClick={() => void updateTrash(project, false)}>{t('home.restoreProject')}</button>
-                    <button className="button secondary danger-hover" disabled={trashPending !== null} onClick={() => void confirm({
-                      title: t('home.purgeProject'),
-                      message: t('home.purgeConfirm', { name: project.name }),
-                      confirmLabel: t('home.purgeProject'),
-                      onConfirm: () => updateTrash(project, true),
-                    })}>{t('home.purgeProject')}</button>
-                  </div>
-                </div>)}
-              </article>
-            </div>
-          </section>
-        </div>
-      )}
     </main>
   );
 }

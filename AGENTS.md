@@ -3,8 +3,8 @@
 > **维护契约（必须遵守）**：只要改动了项目的功能、架构、数据结构、API、模型适配、运行方式、文件位置或重要约束，必须在同一次改动中更新本文件。先核对相关实现，再更新受影响章节；不要仅凭 README 推断。纯格式调整且不改变行为时可不更新。  
 > 更新时请同步修改本文的“最后核对”日期和相应内容；若现有描述不再可信，优先修正文档而不是保留过期说明。
 
-**最后核对**：2026-12-12（强化变清晰、改字和扩图的保色提示词，改字在视觉规划后固定追加保色约束；统一专项改图的原画布处理，覆盖去水印、改字、融合、上色与线稿、变清晰、局部修改（含批量）、删除和去背景；日日新整幅像素对齐，无新增补边；修复流式 ZIP 迁移、素材和模型输出完整性、Windows 图片路径兼容、草稿并发与版本引用、生成参数快照、项目回收站、桌面偏好持久化及首包拆分；中文设为默认 README，英文说明移至 README.en.md；修正 GPT Image 旧响应字段、Gemini 合法比例与 PNG 请求、Seedream 5.5 接入点声明及 FLUX 3 宽高比校验；四家生图预设升级至 GPT Image 2.6、Nano Banana 2.1、Seedream 5.5 和 FLUX 3，保留旧模型配置和请求分支；模型配置合并本地接入入口，图片和视觉分组支持可持久化的拖拽及键盘排序；图片模型能力归并为图片生成与图片编辑，兼容旧配置中的操作标记，工作台和服务端统一按能力判断；日日新图片预设默认改为 U1.6 Lite，前后端共用五个 2K 与一个 4K 推荐尺寸；核对上色与线稿三模式及通用插件弹窗改版，48 项服务端测试与生产构建通过；上色与线稿插件扩展三模式并按模式显隐及过滤参数，插件版本更新为 1.1.0；合入 PR #9，补齐中英文 README 的 Docker 首次启动、日志、停止/重启、升级、端口冲突、数据迁移和宿主机模型联网说明；新增基于 library/node:24-alpine 的 Docker 多阶段构建与 Compose 本机部署、非 root 运行、数据/配置命名卷和健康检查；容器监听地址可配置，恢复后退出由 Docker 重启；全图文字清理改为仅调用图片编辑模型，无需视觉配置；使用明确的文字/数字/水印/logo 清理及其他内容保留提示词，完整结果按原尺寸 PNG 保存，支持取消和失败不发布版本，双语界面说明不保证逐像素保留；删除插件版本更新为 1.1.0；新增 Seedream 5.0 Pro/Flash、Qwen-Image 3.0 Pro/3.0 与 2.1 Pro/Turbo、FLUX.2 Pro 原生协议与推荐型号，验证有序双图、候选/批量、透明能力边界、异步轮询取消及只读连接检查；整图清理视觉分析时限由 120 秒延长为 240 秒，保留 300 秒任务总预算与取消；超时覆盖完整响应接收并提供双语稳定错误码；提示词画廊添加/编辑弹窗改为内容自适应的紧凑双栏，配图点击上传、标题分类并排、提示词分组和固定保存提示，适配窄屏/矮窗口/暗色及双语；浏览器原生确认框统一替换为应用内弹窗，提交锁定、错误重试、键盘焦点及暗色双语适配；删除版本仅引用冲突允许再次强制确认；弹窗和画布浮窗统一固定标题/关闭及操作区，仅中间内容滚动，适配矮窗口与窄画布；对比弹窗固定顶部与历史条、图片自适应高度，历史图以箭头/渐隐浏览，弹窗滚动条统一细圆角并适配暗色；前后对比分隔线和手柄支持鼠标/触屏拖动，与底部滑块同步并支持键盘调节；发行版本更新到 0.1.9，GitHub 标签必须与 package.json 版本一致，CI 在打包前校验；macOS arm64 使用 macos-15，Intel x64 使用 macos-15-intel；此前桌面图标以 SVG 母版生成透明 PNG 和七尺寸 Windows ICO，去除白底与烘焙阴影并放大标志，Windows 安装包和窗口统一使用 ICO，构建前自动刷新图标；工作台横向功能栏新增溢出时左右滚动按钮、边缘渐隐、鼠标滚轮及键盘浏览，兼容动态插件、中英文、暗色与减少动态效果；工具栏将黑白照片上色入口移动到融合模式按钮之后；此前宣传视频目录整体取消 Git 跟踪并加入忽略规则，仅保留本地；新增文字识别扫描、图片任务阶段动效、局部选区动效与解码后结果淡入；任务动效绑定提交图片和选区，兼容暗色模式与减少动态效果；文字识别弹窗隔离过期请求；扩图目标画布过渡与新增区域流光、融合落点反馈、新版本历史高亮和版本树淡入）
-**项目定位**：Layerive 是一个仅本地运行的、以“项目 + 图片版本树”为中心的 AI 图片创作工作台。它将文生图、基于图片的编辑、融合、文字编辑、局部编辑、删除元素、去除背景、扩图、去水印、对话记录和项目备份统一保存到本机。
+**最后核对**：2026-12-12（统一项目库、工作台、工作流和模型配置的主导航，数据管理按需打开并保留当前页面，切页复用草稿保存和未提交确认；统一 Layerive 桌面、网页和项目库图标，采用紫蓝渐变双层照片标志与小尺寸专用母版；修复 Edge 153 切换工作流子页面时将 scrollTo 返回的 Promise 误作 React 清理函数导致的崩溃；修复工作流入口等待全局数据、页面资源失效时白屏；新增独立工作流库、线性编排、单张或批量执行、试跑与断点续跑、可编辑 SVG、结果下载和完整备份，工作台与项目批量入口保持原样；转 SVG 支持视觉识别逐行框选、手工校对与原生可编辑文字，已保存版本可保留路径再次改字；新增海报与小字保真描摹和智能识别，按颜色生成复合路径，保留单像素笔画；新增本地图片转 SVG、独立线程预览、版本保存、矢量下载和归档校验；强化变清晰、改字和扩图的保色提示词，改字在视觉规划后固定追加保色约束；统一专项改图的原画布处理，覆盖去水印、改字、融合、上色与线稿、变清晰、局部修改（含批量）、删除和去背景；日日新整幅像素对齐，无新增补边；修复流式 ZIP 迁移、素材和模型输出完整性、Windows 图片路径兼容、草稿并发与版本引用、生成参数快照、项目回收站、桌面偏好持久化及首包拆分；中文设为默认 README，英文说明移至 README.en.md；修正 GPT Image 旧响应字段、Gemini 合法比例与 PNG 请求、Seedream 5.5 接入点声明及 FLUX 3 宽高比校验；四家生图预设升级至 GPT Image 2.6、Nano Banana 2.1、Seedream 5.5 和 FLUX 3，保留旧模型配置和请求分支；模型配置合并本地接入入口，图片和视觉分组支持可持久化的拖拽及键盘排序；图片模型能力归并为图片生成与图片编辑，兼容旧配置中的操作标记，工作台和服务端统一按能力判断；日日新图片预设默认改为 U1.6 Lite，前后端共用五个 2K 与一个 4K 推荐尺寸；核对上色与线稿三模式及通用插件弹窗改版，48 项服务端测试与生产构建通过；上色与线稿插件扩展三模式并按模式显隐及过滤参数，插件版本更新为 1.1.0；合入 PR #9，补齐中英文 README 的 Docker 首次启动、日志、停止/重启、升级、端口冲突、数据迁移和宿主机模型联网说明；新增基于 library/node:24-alpine 的 Docker 多阶段构建与 Compose 本机部署、非 root 运行、数据/配置命名卷和健康检查；容器监听地址可配置，恢复后退出由 Docker 重启；全图文字清理改为仅调用图片编辑模型，无需视觉配置；使用明确的文字/数字/水印/logo 清理及其他内容保留提示词，完整结果按原尺寸 PNG 保存，支持取消和失败不发布版本，双语界面说明不保证逐像素保留；删除插件版本更新为 1.1.0；新增 Seedream 5.0 Pro/Flash、Qwen-Image 3.0 Pro/3.0 与 2.1 Pro/Turbo、FLUX.2 Pro 原生协议与推荐型号，验证有序双图、候选/批量、透明能力边界、异步轮询取消及只读连接检查；整图清理视觉分析时限由 120 秒延长为 240 秒，保留 300 秒任务总预算与取消；超时覆盖完整响应接收并提供双语稳定错误码；提示词画廊添加/编辑弹窗改为内容自适应的紧凑双栏，配图点击上传、标题分类并排、提示词分组和固定保存提示，适配窄屏/矮窗口/暗色及双语；浏览器原生确认框统一替换为应用内弹窗，提交锁定、错误重试、键盘焦点及暗色双语适配；删除版本仅引用冲突允许再次强制确认；弹窗和画布浮窗统一固定标题/关闭及操作区，仅中间内容滚动，适配矮窗口与窄画布；对比弹窗固定顶部与历史条、图片自适应高度，历史图以箭头/渐隐浏览，弹窗滚动条统一细圆角并适配暗色；前后对比分隔线和手柄支持鼠标/触屏拖动，与底部滑块同步并支持键盘调节；发行版本更新到 0.1.9，GitHub 标签必须与 package.json 版本一致，CI 在打包前校验；macOS arm64 使用 macos-15，Intel x64 使用 macos-15-intel；此前桌面图标以 SVG 母版生成透明 PNG 和七尺寸 Windows ICO，去除白底与烘焙阴影并放大标志，Windows 安装包和窗口统一使用 ICO，构建前自动刷新图标；工作台横向功能栏新增溢出时左右滚动按钮、边缘渐隐、鼠标滚轮及键盘浏览，兼容动态插件、中英文、暗色与减少动态效果；工具栏将黑白照片上色入口移动到融合模式按钮之后；此前宣传视频目录整体取消 Git 跟踪并加入忽略规则，仅保留本地；新增文字识别扫描、图片任务阶段动效、局部选区动效与解码后结果淡入；任务动效绑定提交图片和选区，兼容暗色模式与减少动态效果；文字识别弹窗隔离过期请求；扩图目标画布过渡与新增区域流光、融合落点反馈、新版本历史高亮和版本树淡入）
+**项目定位**：Layerive 是一个仅本地运行的、以“项目 + 图片版本树”为中心的 AI 图片创作工作台。它将文生图、基于图片的编辑、融合、文字编辑、局部编辑、删除元素、去除背景、扩图、去水印、对话记录和项目备份统一保存到本机。独立工作流页面支持在项目之外复用和批量执行图片处理步骤。
 
 ## 1. 运行与边界
 
@@ -12,11 +12,12 @@
 - Node 版本要求：`>= 22.13.0`（依赖内置 `node:sqlite`）。
 - 开发：`npm run dev` 同时启动 Vite `127.0.0.1:5173` 和后端 `127.0.0.1:8788`；Vite 将 `/api`、`/files`、`/gallery-files` 代理至后端；后端新增的顶层路径前缀必须同步加进 `vite.config.ts` 的 proxy，否则开发模式下会被 SPA fallback 回 `index.html`。
 - 生产：先 `npm run build`，再 `npm start`。后端从 `dist/` 托管前端，同时提供 API 和本地图片文件。
-- Docker：`docker compose up -d --build` 使用 `Dockerfile` 中的 `library/node:24-alpine` 多阶段构建，跳过 Electron 二进制下载，以 node 非 root 用户运行生产依赖、前端与服务端；`.dockerignore` 只允许必要构建输入，不发送本地数据/配置、媒体或测试。`LAYERIVE_HOST` 默认仍为 `127.0.0.1`，镜像设置为 `0.0.0.0` 以支持端口映射；`PIXELFLOW_API_PORT` 默认 8788。Compose 仅发布 `127.0.0.1:8788:8788`，不放宽原有 Host / Origin 校验；健康检查访问 `/api/health`。`layerive-data` / `layerive-config` 命名卷挂载 `/app/data` / `/app/config`（分别由 `LAYERIVE_DATA_ROOT` / `LAYERIVE_CONFIG_ROOT` 指定），独立于源码本地数据，用完整备份/恢复迁移。`docker compose down` 保留卷，`down -v` 删除卷。镜像设置 `LAYERIVE_CONTAINER=1`，恢复完成后服务退出 75，由 Compose 的 `restart: unless-stopped` 重启，不派生脱离容器管理的进程。
+- Docker：`docker compose up -d --build` 使用 `Dockerfile` 中的 `library/node:24-alpine` 多阶段构建，跳过 Electron 二进制下载，运行阶段安装 fontconfig 与 font-noto-cjk 供 Sharp 渲染 SVG 中文文字，以 node 非 root 用户运行生产依赖、前端与服务端；`.dockerignore` 只允许必要构建输入，不发送本地数据/配置、媒体或测试。`LAYERIVE_HOST` 默认仍为 `127.0.0.1`，镜像设置为 `0.0.0.0` 以支持端口映射；`PIXELFLOW_API_PORT` 默认 8788。Compose 仅发布 `127.0.0.1:8788:8788`，不放宽原有 Host / Origin 校验；健康检查访问 `/api/health`。`layerive-data` / `layerive-config` 命名卷挂载 `/app/data` / `/app/config`（分别由 `LAYERIVE_DATA_ROOT` / `LAYERIVE_CONFIG_ROOT` 指定），独立于源码本地数据，用完整备份/恢复迁移。`docker compose down` 保留卷，`down -v` 删除卷。镜像设置 `LAYERIVE_CONTAINER=1`，恢复完成后服务退出 75，由 Compose 的 `restart: unless-stopped` 重启，不派生脱离容器管理的进程。
 - Docker 使用说明：README.md 与 README.en.md 提供从克隆到首次启动、日志/健康状态、停止/再次启动、更新重建、端口调整和数据迁移步骤。升级需保持仓库目录或 Compose 项目名以复用原命名卷。容器内 localhost / 127.0.0.1 仅代表容器；宿主机模型需改用容器可达地址，Docker Desktop 可用 host.docker.internal，Linux Docker Engine 可通过本地 docker-compose.override.yml 的 extra_hosts 映射 host-gateway，并确保模型监听地址及防火墙允许容器访问。
 - 桌面开发：`npm run desktop:dev` 先构建相同的前端，再由 Electron 启动本地服务和原生窗口；`npm run desktop:dist` 构建安装包。Electron 宿主与预加载代码位于 `electron/main.cjs` 和 `electron/preload.cjs`，不得复制 `src/`、`server/` 或 `public/` 到另一个桌面项目。主题、语言、卡片/列表偏好及未确认落库的草稿副本经同源窗口的预加载 IPC 存到 Electron userData/preferences，与本地服务端口无关。浏览器继续使用 localStorage。
-- 桌面图标：`public/app-icon.svg` 为紫色渐变与白色标志的矢量母版，圆角外围透明且无烘焙阴影。`npm run icons` 经 Sharp 生成 `public/icons/icon-{16,32,180,192,512}.png` 及含 16/24/32/48/64/128/256 像素 RGBA PNG 帧的 `icon.ico`；`npm run build` 的 prebuild 自动执行生成，CI 和桌面构建沿用该流程。Windows 打包显式使用 `build.win.icon` 的 ICO（应用 EXE、快捷方式和 NSIS 安装/卸载图标），Electron Windows 窗口从 `dist/icons/icon.ico` 读取，其他平台继续使用 PNG。PWA 的 maskable 图标单独生成全尺寸实色底 `icon-maskable-512.png`，避免透明圆角被启动器裁切后露底；网页 SVG favicon 仍独立保留在 `public/favicon.svg`。
-- CI 发布：推送 `v*` tag 触发 `.github/workflows/build.yml`；`scripts/verify-release-version.mjs` 校验 tag 与 `package.json` 版本严格相等，electron-builder 使用该版本号命名安装包。矩阵包含 Windows x64、macOS arm64（`macos-15`）/Intel x64（`macos-15-intel`）、Ubuntu x64；各任务先在运行器架构执行 `npm ci` → `npm run build` → `npm test`，再执行 `npm ci --cpu=<arch>` → `electron-builder --<arch> --publish never`，按目标架构安装 Sharp 原生依赖。独立 release 任务发布非草稿 GitHub Release，三端均未签名。桌面服务位于资源目录 `app/server`，所需 Sharp、`@img`、`detect-libc`、`semver` 由 `extraResources` 放在同级 `app/node_modules`；新增或升级图像依赖时必须核对该运行时依赖清单，不能只依赖 `app.asar` 内的模块。
+- 应用图标：紫蓝渐变底、白色山景和青蓝图层。`public/app-icon.svg` 为标准矢量母版，`public/favicon.svg` 是调整留白与太阳比例的 32 单位小尺寸母版。`npm run icons` 通过 Sharp 生成 `public/icons/icon-{16,32,180,192,512}.png` 和包含 16/24/32/48/64/128/256 七帧的 Windows ICO；≤32px 使用小母版。常规图标圆角外透明，无烘焙阴影。PWA 的 `icon-maskable-512.png` 移除标准母版的 `tileBounds` 裁剪，保留全幅不透明渐变背景。项目库侧栏使用 192px PNG，`src/HomeView.tsx`、`index.html` 与 `public/manifest.webmanifest` 的网页资源版本参数同步更新以避免旧缓存。生产静态资源的 SVG 和 Web Manifest 分别以 `image/svg+xml` 和 `application/manifest+json` 提供，用户项目中的矢量文件仍只允许经校验的专用接口下载。`npm run build` 的 prebuild 自动执行生成，CI 和桌面构建沿用该流程。Windows 打包显式使用 `build.win.icon` 的 ICO（应用 EXE、快捷方式和 NSIS 安装/卸载图标），Electron Windows 窗口从 `dist/icons/icon.ico` 读取，其他平台继续使用 PNG。
+- CI 发布：推送 `v*` tag 触发 `.github/workflows/build.yml`；`scripts/verify-release-version.mjs` 校验 tag 与 `package.json` 版本严格相等，electron-builder 使用该版本号命名安装包。矩阵包含 Windows x64、macOS arm64（`macos-15`）/Intel x64（`macos-15-intel`）、Ubuntu x64；各任务先在运行器架构执行 `npm ci` → `npm run build` → `npm test`，再执行 `npm ci --cpu=<arch>` → `electron-builder --<arch> --publish never`，按目标架构安装 Sharp 原生依赖。独立 release 任务发布非草稿 GitHub Release，三端均未签名。桌面服务位于资源目录 `app/server`，所需 @visioncortex/vtracer（含 pkg 下 WASM）、Sharp、`@img`、`detect-libc`、`semver` 由 `extraResources` 放在同级 `app/node_modules`；新增或升级图像依赖时必须核对该运行时依赖清单，不能只依赖 `app.asar` 内的模块。
+- 工作流检查：`node --test server/workflows.test.mjs`（也包含在 npm test）在隔离目录配合模拟图片和视觉服务校验模板、试跑、暂停取消、失败重试、SVG、ZIP 及备份恢复。Docker 构建阶段须复制 `server/workflows/catalog.*` 供前端导入。
 - 检查：`npm run lint`（TypeScript no-emit）；`npm run build`（先类型检查再构建）；`npm run test` 使用 Node 内置测试和本地模拟模型运行全部服务端测试（也可单独运行 `npm run test:local-edit` / `npm run test:generate` / `npm run test:request-guard`）：`test:local-edit` 验证图片处理、日日新输入图规范化、三种视觉协议、四种图片协议的有序双图局部替换、单张与批量任务、拒绝多图时不降级、删除元素、框外像素保留及取消；`cleanup.test.mjs` 验证三种整图视觉清理及直接文字清理、四种图片及三种视觉协议、文字清理无视觉配置/凭据/旧 ID、完整输出边缘与原尺寸 PNG、多区域并集与保护区像素、慢视觉规划与请求/响应体超时、拒绝/失败/取消及版本关联；`vision-request.test.mjs` 验证视觉默认/扩展时限、响应体超时与取消优先级；`extraction.test.mjs` 验证五种提取场景、三种视觉协议、商品展示约束、多候选、拒绝/取消及版本关联；`test:generate` 验证批量生成的并发上限、限流退避重试、多图意图自动判断与提示词拆分、部分成功时提示词与图片对齐、去除背景的主体规划 / 透明参数 / Alpha 校验、文字编辑输出继承修改后的识别缓存（含多候选和全部删除）、变量批量处理与批量文生图的逐张返回/失败续跑/取消保留、日日新编辑请求及多图版本 ZIP 下载；`project-data.test.mjs` 验证导入路径穿越防护、草稿图片 ID 重映射、缺文件素材与文字缓存兼容及默认模型回退；`backup-restore.test.mjs` 验证恢复前拒绝损坏、路径穿越和模式不兼容数据库，恢复后的项目目录重建及安全备份；`restore-concurrency.test.mjs` 验证恢复会取消并等待在途生成，再退出交给桌面宿主或 Docker 重启；服务启动等待采用最多 10 秒的截止时间，避免慢机器上的短启动窗口误报；`model-connection.test.mjs` 验证模型端点错误不会被标记为连接成功；`test:request-guard` 验证本机访问限制（跨站调用被拒、响应不带 CORS 授权、Vite 代理与非浏览器调用仍可用）。`plugins.test.mjs` 验证新操作注册扩展、取消边界、无效输出和凭据隔离；`plugin-api.test.mjs` 验证九项原操作与上色插件的通用/别名入口等价、插件版本记录、未知 ID 拒绝、访问限制与复制/导入，以及改字/去水印/去背景的规划取消、拒绝不出图、失败不发布版本与同步校验；`recipe.test.mjs` 验证 JSON 目录发现、坏插件隔离、字段与默认值校验、有序参考图、无视觉流程、输出格式/尺寸/透明校验及取消。测试仅使用生成的图片和 `work/*-test-*` 内的独立数据/配置，不读取真实用户数据或调用真实模型；测试文件不打入桌面服务资源。
 - Windows 双击启动入口：`Layerive.bat`。该文件使用固定的工作目录，移动仓库后需要同步更新。
 - 项目不依赖登录、云端数据库或第三方后端。模型请求会发送给用户配置的模型服务；其他项目数据留在本机。
@@ -26,9 +27,17 @@
 
 这是当前已实现的功能基线。新增、移除、合并或显著改变任一功能时，必须更新本节，以及受影响的流程、API 和数据模型说明。
 
+### 独立工作流
+
+- 点击主导航「工作流」进入独立页面。内置压缩缩放、海报转可编辑 SVG、商品白底图、老照片上色修复、矢量线稿、统一风格六个模板。搜索名称、步骤或格式；编辑模板保存为个人工作流，可复制、修改、删除，既往运行快照独立保留。与项目右侧的批量改图／批量文生图并存，不创建项目、消息、版本和项目模型日志。
+- 线性编辑器支持 1–10 步，拖动或上下按钮排序。缩小长边、居中方图、填充透明背景、顺时针旋转、灰度、转 SVG 在本机执行。提示词改图和变清晰使用编辑模型；上色与线稿、去背景还需视觉模型，去背景要求透明 PNG。识别可编辑文字使用视觉模型，必须紧接转 SVG；工作流自动采用定位结果，需逐行校对时用工作台。转 SVG 只能放末尾（标准精度），输出 SVG 或 SVG+PNG；普通输出 PNG、JPEG（白底）、WebP。
+- 一批 1–50 张，选择、拖入或粘贴静态 PNG/JPEG/WebP，每张 ≤10 MiB、≤4000 万像素。默认手动运行，可按工作流保存自动启动，选择前可切回手动。编辑器中的试用始终手动启动。试跑只做首张，继续时跳过已完成及失败图片，失败可单独或整批从失败步骤重试。运行记录支持看中间图、大图预览、下载单个结果和打包已完成图片；删除记录同时删除其文件。
+- 同一服务一次仅运行一个工作流，逐图逐步串行处理；每步有 300 秒预算，模型和 SVG 仍有自身限时。暂停在当前步骤结束后生效；取消中止在途请求，保留已提交步骤。服务重启将运行中的任务标为 interrupted，手动继续。图片、模型使用和本地磁盘占用按实际步骤累积，不执行任意脚本或自主决策。
+
 ### 项目与数据管理
 
 - 操作确认：删除项目、图片版本、模型配置、提示词画廊收藏、永久删除回收项目及恢复完整备份均使用 `src/ConfirmDialog.tsx` 的统一应用内确认弹窗，不调用浏览器 `alert` / `confirm` / `prompt`。由 `main.tsx` 中的 ConfirmProvider 提供异步 `useConfirm()`；使用自定义样式的 HTML dialog 顶层模态展示，阻止底层交互与图片粘贴，默认聚焦取消、Tab 限定在弹窗内、Escape/关闭按钮取消，关闭后恢复原焦点。提交期间锁定按钮且不能关闭，失败保留弹窗并显示错误以便重试，成功关闭；标题与操作区固定、中间内容滚动，支持窄窗口、暗色与中英文。恢复确认展示选中文件名，取消后可再次选择同一备份。Electron 启动/服务异常的系统错误弹窗及系统文件选择器仍由宿主提供。
+- 主导航：项目库、工作台、工作流和模型配置共用 `src/navigation/MainNavigation.tsx`。桌面固定在左侧，宽度 ≤680px 时改为顶部横排。四个 44px 按钮依次为项目库、工作流、模型配置和数据管理，使用 `src/navigation/*.svg` 和 CSS 遮罩。当前页通过 `aria-current` 高亮，工作台归入项目库。悬停和键盘聚焦时显示双语提示，支持暗色和强制颜色模式。数据管理按钮通过 `aria-expanded` 标示弹窗状态，关闭后保留原页面和输入。
 - 项目库：卡片 / 列表切换、搜索、最近更新时间排序、收藏、创建、重命名、复制与软删除项目。数据管理中的项目回收站列出删除时间及项目目录大小，支持恢复和确认后永久删除。永久删除先隔离磁盘目录，再事务删除项目及其关联数据，运行中任务阻止永久删除。重命名有两个入口：项目库卡片 / 列表行的铅笔按钮弹出重命名对话框，工作台顶栏的项目名输入框失焦即保存（输入框右侧的铅笔图标提示其可编辑）。两者都只改名称，不影响图片、对话与版本。
 - 项目持久化：保存项目描述、封面、当前图片/版本、默认图片模型和工作台草稿。工作台草稿每次变更先写入 layerive-draft:<projectId> 恢复副本，自动保存请求按工作台顺序执行，只清理已成功保存的副本。PATCH 仅更新提交的字段，画布指针对应版本，旧画布保存须匹配已知服务端图片 ID；网络失败时阻止内部离开工作台，刷新 / 关窗后可从该副本恢复。当前标签页的顶层视图与工作台 `projectId` 另存于 `sessionStorage` 的 `layerive-current-view`，浏览器后台丢弃标签页并重载后会恢复原工作台；若项目已不存在则回退项目库。
 - 素材上传：无论项目是否已有图片，均可继续上传 PNG、JPEG、WebP（单文件最大 10MB）；服务端解析并保存 EXIF 显示方向对应的宽高。新上传图片会立即成为当前画布和下一次编辑的输入素材，并自动匹配当前模型最接近的支持比例。也支持在工作台任意位置（含画布）直接 Ctrl+V 粘贴剪贴板图片，走同一上传流程；文本框内的粘贴始终以文本优先，上传进行中会忽略重复粘贴。
@@ -36,6 +45,11 @@
 - 完整备份 / 恢复：备份 SQLite、项目图片、画廊配图和模型配置。完整备份及单项目 ZIP 采用磁盘暂存和流式传输。先验证 ZIP 路径、CRC、数据库与素材文件，再进入维护状态，取消并等待在途任务，保留安全快照、替换数据和重启。限制和兼容策略见第 9 节。
 
 ### 图片创作与编辑
+
+- 转 SVG：画布「提取素材」后提供独立入口，普通描摹和手工录字均不依赖模型及凭据，自动识别文字需使用工作台选择的视觉模型。按需加载双语弹窗，原图与快速预览/结果切换，透明棋盘格、路径数、色数和正式 SVG 文件大小。智能对短边至少 256px 的图片先采样 640px 灰度图，根据平坦区域与高反差边缘比例识别海报。未识别或智能海报描摹超限时按色彩采样选择标志与图标或彩色插画，界面显示实际模式。黑白线稿保留深色路径、浅色透明。细节和平滑度可调，透明度按 128 阈值二值化，渐变及照片简化为色块，默认文字为路径。预览防抖 350ms、最长边 640px（海报按所选档位且最多 1280px），快速/标准/高清正式转换最长边 1024/2048/4096px，自动转正、等比不放大。可中断转换，直接下载或另存项目版本，切换到已保存版本后画布上方可再下载 SVG。PNG 供画布、历史和其他编辑使用。
+- 海报与小字模式使用自有区域边界追踪，细节调节 RGB 分箱精度，合并相近颜色控制邻域容差，按色组输出带孔洞的复合路径，根元素仅额外允许固定 shape-rendering="crispEdges"。不做小块过滤或曲线平滑，适合保持原尺寸外观，放大可见阶梯。仅在可编辑文字页明确选择识别时调用视觉模型。显式选择海报时超限报错，不自动换模式。
+- 转 SVG → 可编辑文字：点击「识别文字与位置」后复用工作台视觉模型和 recognize-text。命中带位置的有效缓存时直接返回，否则会将原图发给所选模型。支持取消，关闭中止本次识别。识别与手工框选均可逐行校对、改色、加粗、重画框或保留原图；手工框选无需模型。选区为整图百分比，最多 100 行水平文字，每行最多 500 个 UTF-16 码元。用原图框上/下相邻像素插值替换框内全部内容，再描摹背景并写入固定格式、XML 转义的 SVG text 节点；线稿模式文字为黑色。复杂纹理可能失真，不做字体识别或嵌入，字号和位置按框估计，实际显示受可用字体及编辑器 textLength 支持影响。已保存 SVG 再次打开「转 SVG」会优先读取原生文字，修改内容、颜色或粗细时沿用原图形路径，另存新版本；可切换回重新描摹。
+- 其他模式本地转换用 Sharp + @visioncortex/vtracer 1.0.0 的 Node WASM，所有模式共用独立 Worker 全服务同时最多一个，预览 15 秒、正式 90 秒超时，输入最多 6400 万像素，输出最多 16000 路径、100 个文字节点及 500 万 UTF-8 字节。请求断开终止 Worker，本地描摹不创建模型任务或日志，主动请求视觉识别时记录模型日志。server/vector.test.mjs 覆盖透明、取消、尺寸、五模式、海报识别、细线孔洞及安全校验，server/project-data.test.mjs 覆盖版本、签名、复制和归档。
 
 - 弹窗滚动布局：新建/重命名项目、数据管理和文字编辑使用受视口高度约束的外壳，标题/关闭入口与底部操作区位于独立内容滚动区外；对比、版本树、模型日志、提示词画廊及声明式插件弹窗沿用相同边界，模型日志不再强制 520px 最低高度。窄屏减少外边距、保留取消按钮，画廊编辑浮层限制在画廊弹窗内。局部修改、局部批量修改与扩图浮窗位于 `canvas-stage-shell` 内，与可滚动的 `canvas-stage` 同级，标题/退出和底部操作固定，中间独立滚动；高度同时受画布与视口约束；窄屏画布另设视口高度上限，避免扩图预览把浮窗撑出屏幕。画布宽度不超过 620px 时，展开局部批量面板只展示批量面板，收起后恢复局部修改及原输入，避免两个面板堆叠遮挡关闭入口。
 
@@ -101,13 +115,18 @@
 src/                        React 单页应用
   main.tsx                  React 挂载入口
   App.tsx                   顶层视图路由与全局项目/模型状态
+  navigation/               共享主导航 MainNavigation.tsx、数据管理弹窗 DataDialog.tsx 和四枚 SVG 遮罩
+  WorkflowPage.tsx          工作流独立加载、异常隔离与失效资源恢复，加载及错误提示随主包发布
+  workflows/                Workflows 库与记录、Editor 编排、Runner 上传与结果、catalog.ts 类型化步骤工具及独立样式
+  VectorDialog.tsx          转 SVG 弹窗、可编辑文字校对、预览、取消、下载和保存，样式在 vector.css
+  VectorTextOverlay.tsx     按图片比例显示文字框和指针框选
   ConfirmDialog.tsx         统一异步操作确认、顶层模态与焦点管理、提交锁定及错误重试
   theme.tsx                 暗色模式 ThemeProvider（data-theme + localStorage）
   i18n/zh-CN.ts             简体中文字典（全部 UI 文案 key 的唯一来源）
   i18n/en-US.ts             英文字典（Record<TranslationKey, DictValue>，编译期强制与中文 key 一致）
   i18n/index.tsx            LanguageProvider、useLanguage/t/tf 与顶栏 LanguageToggle
   localPreferences.ts      浏览器存储与 Electron 偏好/恢复草稿桥接
-  HomeView.tsx              项目库、创建、导入、备份恢复入口
+  HomeView.tsx              项目库、创建、导入和单项目导出
   WorkspaceView.tsx         三栏工作台、共享画布/互斥状态/草稿、任务轮询、版本树/对比
   CompareImagePicker.tsx     对比历史图横向浏览、溢出箭头/渐隐、键盘与选中项露出
   ImageProcessingOverlay.tsx 共用扫描/流光/呼吸动效层及会话内任务输入图/选区快照类型
@@ -119,7 +138,7 @@ src/                        React 单页应用
     registry.ts             注册面板、按钮定义及历史任务类型映射
   ModelConfigView.tsx       图片模型、视觉识别模型配置界面
   imageModelPresets.ts      Seedream/Qwen/FLUX 推荐型号、默认协议/尺寸/格式与透明选项规则
-  api.ts                    前端唯一的 HTTP API 封装及下载/上传辅助函数；ApiError 保留本地化 message、HTTP status 和服务端 code
+  api.ts                    前端唯一的 HTTP API 封装及下载/上传辅助函数，workflowApi 复用 request；ApiError 保留本地化 message、HTTP status 和服务端 code
   types.ts                  前后端共享的数据形状（前端侧）
   sizes.ts                  根据图片模型声明的尺寸生成比例选项及校验规则
   gallery.raw.json          提示词画廊源数据（分类含 zh / en 名称）
@@ -127,8 +146,14 @@ src/                        React 单页应用
   styles.css                全站样式
 server/
   index.mjs                 HTTP 路由、插件宿主接线、生成任务/版本事务、模型调用、项目与备份逻辑
+  vector.mjs                本地矢量化调度、签名及 SVG 白名单
+  vector-text.mjs           OCR 提示词、文字框和样式校验、补底、文字节点生成及读取和替换
+  vector-worker.mjs         Sharp 规范化、模式选择、VTracer 描摹和 PNG 预览
+  vector-poster.mjs         图文海报检测、相近色合并和边界追踪
   vision-request.mjs        视觉 HTTP 请求与完整 JSON 接收共用超时，保留任务取消与响应读取错误
   vision-request.test.mjs   视觉默认/扩展时限、响应体接收超时及取消优先级回归
+  workflows/                catalog.mjs 和声明文件共享模板、步骤及校验，engine.mjs 路由与执行，processing.mjs 图片和模型，storage.mjs 存储与归档校验
+  workflows.test.mjs        工作流及独立任务回归
   plugins/                  显式注册九项内置操作（含 edit-text/remove-background/remove-watermark/outpaint/enhance）
     recipes/*/plugin.json    声明式插件目录；自动发现，当前包含 colorize
     recipes.mjs             扫描资源目录、校验注册及异常隔离
@@ -177,9 +202,9 @@ scripts/
   parse-gallery.mjs         从外部 GPT-Image2-Skill 参考资料生成画廊源 JSON
   build-gallery-ts.mjs      从 gallery.raw.json 生成 src/gallery.ts
   build-gallery-images.py   构建画廊图片素材
-  make-icons.mjs            从 SVG 母版生成透明 PNG 与 Windows 多尺寸 ICO
+  make-icons.mjs            从标准与小尺寸 SVG 生成透明 PNG、全幅 PWA 图标与 Windows 多尺寸 ICO
 public/                     静态图标、PWA manifest、画廊缩略图
-data/                       浏览器本地版的运行时 SQLite、项目图片、画廊配图（data/gallery）、恢复安全备份（被 Git 忽略）
+data/                       浏览器本地版的运行时 SQLite、项目图片、画廊配图（data/gallery）、工作流文件（data/workflows）、恢复安全备份（被 Git 忽略）
 config/models.json          浏览器本地版的运行时模型配置，可能含 API Key（被 Git 忽略）
 Dockerfile                  Node 24 Alpine 多阶段构建与非 root 生产运行
 docker-compose.yml          本机端口、独立数据/配置卷及容器重启
@@ -200,9 +225,12 @@ work/                       临时工作目录（被 Git 忽略）
 
 `App.tsx` 用组件状态在以下视图切换，不使用前端路由库；每次切换把当前视图写入当前标签页的 `sessionStorage`，启动时恢复并用项目列表校验其中的 `projectId`，从而在刷新或浏览器后台标签页回收后回到原工作台：
 
-1. `home`：项目列表、导入/导出/完整备份、模型设置入口。
+1. `home`：项目列表、单项目导入/导出、模型设置入口。
 2. `workspace`：指定 `projectId` 的创作工作台。
 3. `models`：图片模型和视觉识别模型的增删改、组内排序、测试、设为默认。
+4. `workflows`：懒加载的独立工作流库，无需等待项目列表或模型请求完成。加载期间可返回项目库；模块导入失败时在当前标签页通过 sessionStorage 标记自动刷新一次，导入成功后清除标记；再次失败、无法使用会话存储或渲染异常时提供手动刷新和返回入口。切换子页面时用块级 effect 调用 `void window.scrollTo(0, 0)`，避免 Edge 153 等浏览器返回的 Promise 被 React 当作卸载清理函数。回归需实际进入模板使用页、编辑器和运行记录后返回，不能只检查工作流库首屏。刷新后回库，从运行记录打开任务。未提交的文件选择和编辑器修改仅保存在当前页面，内部离开时提示确认。
+
+`App.tsx` 在各视图外渲染主导航。主导航和页内返回、配置快捷入口共用离开检查，工作台等待草稿保存成功，工作流在上传或提交时阻止离开，有未保存修改或待提交文件时提示确认。从工作台进入模型配置会保留 `backTo`，页内返回可回到原项目。数据管理按需加载 `DataDialog.tsx`，通过原生模态对话框提供完整备份、恢复及项目回收站，不切换顶层视图。
 
 全局语言状态由 `src/i18n/index.tsx` 的 `LanguageProvider` 提供（挂载于 `main.tsx`），context 暴露 `{ language, setLanguage, t, tf }`；组件渲染内一律用 `t()`（受 `TranslationKey` 类型约束），动态码（服务端 `err.*` / `msg.*`）与非 React 模块用 `tf(key, fallback, params)`，查不到 key 时回退 fallback（通常是服务端中文原文或用户内容）。新增 UI 文案时必须在 `zh-CN.ts` 加 key 并同步补齐 `en-US.ts`，类型检查会拦截遗漏；日期时间统一用 `localeFor(language)`（`zh-CN` / `en-US`）构造 `Intl.DateTimeFormat`，不要再硬编码 locale。
 
@@ -212,7 +240,7 @@ work/                       临时工作目录（被 Git 忽略）
 
 `WorkspaceView.tsx` 是核心 UI。它加载 `ProjectBundle`，把项目 `draft` 作为可恢复的工作台草稿；草稿修改会立即写入项目专属 localStorage 恢复副本，并在 900ms 防抖后 PATCH 回服务端，成功后清理副本。该组件还：
 
-- 中间画布工具栏分两行：第一行显示当前版本，并保留缩放、对比和下载；第二行 `.canvas-edit-menu` 以图标 + 文案的横向菜单集中放置融合模式、局部修改、删除元素、提取素材、去除背景、扩图、变清晰、去水印和编辑文字。菜单项保持单行且不压缩，空间不足时只在第二行横向滚动，不能再把英文文案挤压或与上层操作混排。
+- 中间画布工具栏分两行：第一行显示当前版本，并保留缩放、对比和下载；第二行 `.canvas-edit-menu` 以图标 + 文案的横向菜单集中放置融合模式、局部修改、删除元素、提取素材、转 SVG、去除背景、扩图、变清晰、去水印和编辑文字。菜单项保持单行且不压缩，空间不足时只在第二行横向滚动，不能再把英文文案挤压或与上层操作混排。
 - `.canvas-edit-area` / `.canvas-edit-body` 包裹画布；融合时 `.workspace-body.fusion-layout` 收起项目对话（保持挂载与状态），画布使用腾出的空间，退出融合后恢复对话。融合入口位于 `.canvas-edit-menu` 的最后（编辑文字之后）；进入后工具栏按钮改用关闭图标和「退出融合」文案。右侧 `.fusion-library` 桌面宽 280px，顶部 `.fusion-library-header` 固定显示紫色「退出融合」按钮及返回项目对话的说明，中间 `.fusion-library-content` 为唯一滚动区域，底部 `.fusion-library-footer` 固定显示拖拽/选中指引和带计数的补充要求输入框；生成中也可退出融合回到项目对话，任务继续运行并可在对话中取消。右侧 `.fusion-submenu` 为 2×2 图标卡片，附当前模式说明；参考图区含数量、虚线上传入口、粘贴快捷键、项目历史选择、棋盘背景缩略图及选中状态，主图上方不显示融合子菜单。窄屏融合时 `.workspace-shell.fusion-workspace` 保持视口高度，防止内容把首尾操作区撑出屏幕；退出后恢复常规工作台布局。融合任务的进度与取消按钮显示在该右侧栏，收起对话后仍可取消。融合图列表只存图片 ID 到 `draft.fusionImageIds`，另有 `draft.fusionType` / `draft.fusionInstruction`；融合上传调用 `/images` 的 `referenceOnly: true`，不复用会切换主图的常规上传。融合时工作台图片粘贴优先进入参考列表，文字输入仍优先粘贴文本；主图落点根据实际 `<img>` 内容边界计算，不把画框、空白区或缩放容器当作图片。
 - 图片任务进行中，草稿快照与自动 PATCH 不携带顶层 `currentImageId`，避免此前防抖排队的保存把快速完成任务的新图片指针写回旧主图；任务结束并切换至输出图后恢复保存当前图片。草稿的输入图和融合参考列表仍照常保存，刷新时从服务端项目指针恢复画布。
 - 右侧对话面板以「对话 / 批量」模式标签切换（组件状态，不入草稿；直接点「批量」默认进入批量文生图）：对话模式保留原消息列表与输入区；批量模式整体替换为批量面板，表单内容在 `.batch-panel-scroll` 内独立滚动，「开始生成」按钮和校验错误常驻底部 `.batch-panel-footer`，不随内容滚走。面板内含「批量改图（需画布图片 + `edit_prompt` 能力）/ 批量文生图（需 `text_to_image` 能力）」子模式、变量模板编辑器、提示词列表（含 TXT 导入）、变量值矩阵；尺寸、格式和透明背景均由当前图片模型声明控制，批量文生图另有「统一风格提示词」输入框（初始值取项目风格提示词）。提示词画廊按钮位于工作台顶栏（模型选择旁），两种模式都可用；`useGalleryPrompt` / `useGalleryStyle` 按当前面板和子模式把条目写入聊天输入框、批量提示词列表、项目风格或批量统一风格。
@@ -237,6 +265,8 @@ work/                       临时工作目录（被 Git 忽略）
 
 | 表 | 用途 | 关键关系 / 约束 |
 | --- | --- | --- |
+| `workflows` | 用户工作流 id、definition JSON、updated_at | 仅保存名称、步骤及值、格式、自动开关和模型 ID |
+| `workflow_runs` | id、state JSON、updated_at | 独立流程快照、状态、逐图文件引用与 OCR 数据。文件路径为 data/workflows/运行 UUID/文件 UUID，原图按 EXIF 转正存 PNG。公开接口仅返回文件类型及错误码 |
 | `projects` | 项目元数据与工作台草稿 | 维护封面、当前版本/图片、默认模型、收藏和软删除时间 |
 | `messages` | 对话和系统事件 | 按项目保存用户提示词、生成结果、错误与取消记录 |
 | `generation_tasks` | 异步生成任务 | 保存模型快照（去掉 API Key）、参数、输入、状态和错误 |
@@ -259,7 +289,12 @@ work/                       临时工作目录（被 Git 忽略）
 - 服务端面向用户的固定文案（HTTP 错误与写库消息）都带稳定码：`httpError(status, code, message, params)` 抛出的错误经全局兜底返回 `{ error, code, params }`（中文 `error` 文本保持权威，便于旧客户端与测试）；任务失败 / 取消写入 `generation_tasks.error_json` 的内容为 `{ message, code?, params? }`，assistant 取消 / 错误消息与系统事件的 content JSON 同样可附 `code` / `params`。前端按 `err.*` / `msg.*` 字典本地化，查不到码回退中文原文；历史数据无码，保持中文展示。`friendlyModelMessage()` 返回 `{ text, code, params }`（安全审核 / 限流 / 额度 / 图片被拒各一类，未命中时 `code` 为 `null` 并原样透传平台信息）。
 - `model_execution_logs` 的 `running` 记录在服务重启时标记为失败；日志随项目复制、单项目导出 / 导入和完整备份保留，复制或导入时仍在执行的日志改为已取消。日志文本单字段最多保存约 120,000 字符，超出会截断。日志 `phase` 保持中文存储，属诊断记录，不做界面翻译。
 
+- text_recognitions 对 SVG 定位识别使用 svg:<视觉模型 ID> 缓存键和相同配置指纹；缺少专项缓存时可复用有整图有效单行框的普通识别结果。专项缓存不覆盖改字快照。server/local-model.test.mjs 验证识别缓存隔离，server/vector.test.mjs 覆盖框外像素与 XML 安全，server/project-data.test.mjs 验证迁移后再次编辑保留路径。
+- SVG 保存沿用现有表。操作类型 vectorize，task_id 为空，version_inputs 关联源图，首次处理上传图补起始版本。images.source_type 为 vector，file_path 指向 generated/<id>.png，同路径追加 .svg 为矢量原件，复制与导入重映射数据库 ID 时沿用原相对路径。仅保存成功后切换当前版本。
+
 ## 6. 一次图片创作的后端流程
+
+工作流单独走 `createWorkflows`，每次启动或继续时解析模型配置，首次启动固化所选模型 ID，密钥只在内存中使用。复用 trackTask 以便完整恢复等待在途工作，复用插件宿主、图片验证与矢量线程，和工作台共用单个 SVG 并发位。每步成功后保存文件引用，OCR 步骤保存文字坐标，重试从最近检查点读取，普通格式包含末尾编码步骤。运行中退出页面不影响后端执行。
 
 单次图片生成/编辑任务通过 `startGeneration()` → `runGenerationTask()` 处理；通用批量及局部批量由各自增量执行器发布结果。九项专项图片操作先经 `startImagePlugin()` 解析注册插件、校验输入，再把 `{ definition, state, host }` 作为命名选项交给共用执行器；执行器统一调用 `preparePlugin()` → 原图片生成适配器 → `processPluginOutput()`，不再包含专项操作的规划分支；去背景 Alpha 校验属于插件后处理，文字编辑返回 outputMetadata.textRecognition，由宿主在成功事务为全部输出写缓存。局部批量执行器同样调用局部插件的这两个阶段。
 
@@ -340,6 +375,14 @@ work/                       临时工作目录（被 Git 忽略）
 
 | 路径 | 主要方法 | 用途 |
 | --- | --- | --- |
+| `/api/workflows`、`/api/workflows/:id` | GET、POST、DELETE | 列表、新建、按 ID 更新或删除个人工作流 |
+| `/api/workflow-runs`、`/api/workflow-runs/:id` | GET、POST、DELETE | 列表、按流程快照建草稿、详情、删除非运行记录 |
+| `/api/workflow-runs/:id/inputs` | POST | 逐张追加 name、data，草稿以外禁止追加 |
+| `/api/workflow-runs/:id/{start,trial,pause,resume,cancel,retry}` | POST | 启动、试跑、暂停、继续、取消、重试（可带从零开始的 index） |
+| `/api/workflow-runs/:id/files/:index/:step/:ext`、`/api/workflow-runs/:id/zip` | GET | 第 0 步为输入，?thumb 缩略图，?download 附件，SVG 始终附件，ZIP 仅含成功结果 |
+| `/api/projects/:id/vectorize` | POST | imageId、mode、quality、detail、smooth、preview。可选 lines（text、rect、color、bold），reuseText=true 按序修改服务端现有 SVG 原生文字。返回实际模式 style、PNG 预览和统计，正式结果含 SVG 和本次服务签名 |
+| `/api/projects/:id/vectorize/save` | POST | 校验 imageId、svg、signature，保存原件及 PNG 版本，返回项目详情 |
+| `/api/projects/:id/vectors/:imageId` | GET | 校验当前项目可见矢量图，按附件下载 SVG，仅允许规范的纯色路径与固定文字元素。?text=1 返回可编辑行数据 |
 | `/api/health` | GET | 本地服务健康检查 |
 | `/api/plugins` | GET | 返回已注册图片插件的公开 ID、版本、API版本、操作类型、路由和模型需求；声明式条目附 kind=recipe/ui，errors 报告被隔离目录；不返回 workflow 提示词、执行代码或凭据 |
 | `/api/projects/:id/plugins/:pluginId/run` | POST | 统一执行已注册图片操作，输入与对应旧操作路由一致，返回原 202 任务结构；未知 ID 返回 404 plugin.notFound；新前端九项专项操作经此入口，旧路由继续映射同一插件 |
@@ -353,7 +396,7 @@ work/                       临时工作目录（被 Git 忽略）
 | `/api/projects/:id/batch-edit` | POST | 创建批量改图任务：变量模式传 `imageId`、`modelId`、含 1–10 个 `{{变量名}}` 的 `template`、`quantity`（2–50）、`variables: [{ name, values }]`（每个 values 长度等于 quantity）；提示词列表模式改为传 `prompts: string[]`（2–50 条、单条 ≤1000 字符，数量由行数决定），以及可选 `parentVersionId` / `params`；兼容旧单变量 `values`，返回任务和预建版本 ID |
 | `/api/projects/:id/batch-generate` | POST | 创建批量文生图任务（无输入图）：`modelId`、同上的 `template` / `quantity` / `variables` 或 `prompts` 录入方式、可选 `stylePrompt`（≤2000 字符，追加到每条提示词）与 `parentVersionId` / `params`；要求模型具备 `text_to_image` 能力，返回任务和预建 `batch_generate` 版本 ID，进度走 `/batch-edits/:taskId` |
 | `/api/projects/:id/batch-edits/:taskId` | GET | 查询逐项批量进度（兼容 `batch_edit` / `batch_generate`）、即时输出图片、完成/失败/剩余数量、`textBatch` / `localEdit` 标记及 ETA |
-| `/api/projects/:id/{recognize-text,edit-text,local-edit,remove-element,remove-background,outpaint,enhance,remove-watermark,extract-asset}` | POST | 专项图片操作；使用视觉能力的请求可传 `visionModelId`；`remove-background` 强制单张透明 PNG，并校验 Alpha |
+| `/api/projects/:id/{recognize-text,edit-text,local-edit,remove-element,remove-background,outpaint,enhance,remove-watermark,extract-asset}` | POST | recognize-text 可传 purpose=svg 请求逐行原文、百分比框、颜色与粗体；使用视觉能力的请求可传 `visionModelId`；`remove-background` 强制单张透明 PNG，并校验 Alpha |
 | `/api/projects/:id/extract-asset` | POST | imageId、modelId、visionModelId?、rect、crop: {data,mimeType,padded?}、mode?: selection / clothing / accessory / pattern / background（默认 selection）、hint?（≤1000 字符）、parentVersionId? / params?；202 可取消任务，阶段 planning / generating，成功为 extract_asset 版本并关联原图/截图 |
 | `/api/projects/:id/local-edit` | POST | `imageId`、`modelId`、`visionModelId?`、百分比 `rect`、`instruction`、`params?`；可附 `reference: { data, mimeType, name? }`，有参考图时 instruction 可为空；校验后即返回 202，后台规划双图替换并保留框外像素，新任务阶段 planning / generating / preserving |
 | `/api/projects/:id/remove-element` | POST | imageId、modelId、visionModelId?、mode?: selection / people / clutter / text / room（默认 selection）；selection 要求百分比 rect，people / clutter / room 整图视觉分析，text 直接图片编辑、忽略 visionModelId；整图模式可传 instruction（≤1000 字符），people 可传 keepPoints: [{x,y}]（≤20 个整图百分比点位）；可选 parentVersionId / params；202 可取消任务，非 text 阶段 planning / generating / preserving，text 为 generating / validating；单张原尺寸 PNG，非 text 只回填删除区域，text 使用完整结果、不保证其他区域像素一致 |
@@ -379,10 +422,11 @@ work/                       临时工作目录（被 Git 忽略）
 
 ## 9. 导入、导出、删除与恢复
 
+- 项目 ZIP 携带图片时一并导出 vector 图片的 .png.svg，导入时验证路径白名单和大小。完整备份、恢复同时校验 PNG 和配套 SVG。通用 /files/ 不提供 SVG。
 - 单项目导出格式为 ZIP（当前 `project.json` 格式版本为 2），含可选 `files/` 图片、文字识别缓存和项目模型日志；完整备份和项目 ZIP 上限为 10,000 条、单条 512 MiB、解压后总计 2 GiB，项目清单额外上限 256 MiB。二进制请求上限含 ZIP 开销，旧 JSON 请求仍以 512 MiB 为限。归档逐条流式读写，支持存储和 Deflate 读取，以 CRC 和解压上限校验素材。导入在写完隔离目录后、开始数据库事务前移动目录；Windows EPERM/EACCES/EBUSY 最多重试 5 次（总退避 1.55 秒），永久失败不继续落库；落库失败仍清理目标目录，SQLite 事务内不等待文件重试。导入会先校验全部 ZIP 条目和元数据图片路径为不含绝对路径 / `..` 的安全相对路径，在独立暂存目录写入并以 SQLite 事务创建项目。导入会生成新的项目及所有关联 ID，草稿、消息、任务与模型日志中的任务引用也会重映射；缺失的图片文件保留素材关系和文字缓存并提示。旧版本导出包缺少缓存或模型日志字段时仍可正常导入。
 - 项目“复制”也会复制磁盘图片和全部关系数据，并重映射 ID；草稿、任务 JSON 中的输入图、批量版本及批量项输出图片 ID 也必须同步重映射。
 - 融合参考列表 `draft.fusionImageIds` 与任务 `input_json.fusion.referenceImageId` 在项目复制和导入时也必须重映射；版本的主图与参考图输入关系随标准 `version_inputs` 一起复制/导入。
-- 完整备份通过 SQLite VACUUM INTO 取得一致快照，收录该快照引用的项目图片和画廊配图，以及模型配置。导出或恢复发现缺失素材、项目图片大小不符会报错。新图片路径以 `/` 保存，读取时兼容历史 Windows 反斜杠路径。恢复先在隔离目录验证 ZIP、数据库和素材，再进入维护状态，阻止新任务并等待在途请求与任务收尾，checkpoint 当前数据库并在 `DATA_ROOT/backups/<timestamp>/` 保存安全副本，然后替换数据并重启。服务启动时为未删除项目重建标准目录。Electron 与 Docker 处理退出码 75 并接管重启。
+- 完整备份通过 SQLite VACUUM INTO 取得一致快照，收录该快照引用的项目图片、画廊配图、工作流输入与中间及输出文件，以及模型配置。两张工作流表对旧备份可缺省，存在时检查定义、UUID、检查点格式、文件大小和 SVG 白名单。工作流目录参与恢复、回滚和安全快照，单项目 ZIP 不含工作流。导出或恢复发现缺失素材、项目图片大小不符会报错。新图片路径以 `/` 保存，读取时兼容历史 Windows 反斜杠路径。恢复先在隔离目录验证 ZIP、数据库和素材，再进入维护状态，阻止新任务并等待在途请求与任务收尾，checkpoint 当前数据库并在 `DATA_ROOT/backups/<timestamp>/` 保存安全副本，然后替换数据并重启。服务启动时为未删除项目重建标准目录。Electron 与 Docker 处理退出码 75 并接管重启。
 - 这些操作具有高数据风险。修改其逻辑前，必须先评估 SQLite WAL、一致性、失败回滚、路径穿越防护，以及 Windows 文件锁行为。
 
 ## 10. 修改指南

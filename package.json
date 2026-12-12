@@ -27,6 +27,7 @@
     "desktop:dist": "npm run build && electron-builder"
   },
   "dependencies": {
+    "@visioncortex/vtracer": "1.0.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "sharp": "0.35.4"
@@ -72,6 +73,7 @@
         "to": "app/node_modules",
         "filter": [
           "sharp/**/*",
+          "@visioncortex/vtracer/**/*",
           "@img/**/*",
           "detect-libc/**/*",
           "semver/**/*"

@@ -7,6 +7,8 @@ import { pipeline } from 'node:stream/promises';
 import { MAX_ARCHIVE_BYTES, openArchive, writeArchive } from './archive-file.mjs';
 import { db, closeDatabase, CONFIG_ROOT, DATA_ROOT, GALLERY_ROOT, PROJECTS_ROOT, now } from './db.mjs';
 import { body, httpError } from './http-request.mjs';
+import { validateVector } from './vector.mjs';
+import { flowRoot, verifyWorkflowAssets } from './workflows/storage.mjs';
 
 const MODELS_CONFIG_PATH = path.join(CONFIG_ROOT, 'models.json');
 
@@ -22,6 +24,8 @@ const BACKUP_REQUIRED_SCHEMA = {
 // missing table is created by db.mjs after restore for backwards-compatible
 // backups, but a present table must still have the expected fields.
 const BACKUP_OPTIONAL_SCHEMA = {
+  workflows: ['id','definition','updated_at'],
+  workflow_runs: ['id','state','updated_at'],
   text_recognitions: ['image_id', 'vision_model_id', 'vision_model_fingerprint', 'model_name', 'segments_json', 'created_at'],
   gallery_entries: ['id', 'title', 'category', 'prompt', 'style_prompt', 'image_path', 'source', 'created_at', 'updated_at'],
   model_execution_logs: ['id', 'project_id', 'task_id', 'model_id', 'model_name', 'model_type', 'operation_type', 'phase', 'status', 'prompt_text', 'request_json', 'response_json', 'reasoning_text', 'duration_ms', 'error_json', 'started_at', 'finished_at', 'created_at'],
@@ -110,7 +114,7 @@ export async function streamZipResponse(res, entries, filename, downloadName) {
   await pipeline(createReadStream(filename), res);
 }
 
-function backupAssets(database, projectsRoot, galleryRoot) {
+function backupAssets(database, projectsRoot, galleryRoot, workflowsRoot) {
   const assets = new Map();
   const required = (root, prefix, relative, length) => {
     const normalized = safeArchiveRelative(relative);
@@ -127,9 +131,16 @@ function backupAssets(database, projectsRoot, galleryRoot) {
   for (const { id } of database.prepare('SELECT id FROM projects').iterate()) {
     if (safeArchiveRelative(id) !== id || id.includes('/')) throw invalidArchive('项目 ID 无效');
   }
-  for (const image of database.prepare('SELECT project_id, file_path, file_size FROM images').iterate()) {
+  for (const image of database.prepare('SELECT project_id, file_path, file_size, source_type FROM images').iterate()) {
     const root = archivePathWithin(projectsRoot, image.project_id);
     required(root, 'data/projects/' + image.project_id + '/', image.file_path, image.file_size);
+    if (image.source_type === 'vector') {
+      const relative = image.file_path + '.svg';
+      required(root, 'data/projects/' + image.project_id + '/', relative);
+      const vector = archivePathWithin(root, relative);
+      if (statSync(vector).size > 5_000_000) throw invalidArchive('SVG 文件过大');
+      validateVector(readFileSync(vector, 'utf8'));
+    }
   }
   const hasGallery = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gallery_entries'").get();
   if (hasGallery) {
@@ -137,6 +148,7 @@ function backupAssets(database, projectsRoot, galleryRoot) {
       required(galleryRoot, 'data/gallery/', image_path);
     }
   }
+  verifyWorkflowAssets(database, workflowsRoot, required);
   return [...assets.values()];
 }
 
@@ -145,7 +157,7 @@ export function backupArchiveEntries(directory) {
   db.prepare('VACUUM INTO ?').run(snapshot);
   const database = new DatabaseSync(snapshot, { readOnly: true });
   let assets;
-  try { assets = backupAssets(database, PROJECTS_ROOT, GALLERY_ROOT); }
+  try { assets = backupAssets(database, PROJECTS_ROOT, GALLERY_ROOT, flowRoot); }
   finally { database.close(); }
   const entries = [
     { name: 'pixelflow-backup.json', data: Buffer.from(JSON.stringify({ format: 'pixelflow-backup', version: 1, exportedAt: now() }), 'utf8') },
@@ -168,6 +180,8 @@ export async function stageBackup(entries, staging) {
   const stagedData = path.join(staging, 'data');
   const stagedProjects = path.join(stagedData, 'projects');
   const stagedGallery = path.join(stagedData, 'gallery');
+  const stagedFlows = path.join(stagedData, 'workflows');
+  mkdirSync(stagedFlows, { recursive: true });
   const stagedConfig = path.join(staging, 'config');
   const stagedDb = path.join(stagedData, 'app.db');
   mkdirSync(stagedProjects, { recursive: true });
@@ -180,10 +194,11 @@ export async function stageBackup(entries, staging) {
         continue;
       }
       const root = name.startsWith('data/projects/') ? stagedProjects
+        : name.startsWith('data/workflows/') ? stagedFlows
         : name.startsWith('data/gallery/') ? stagedGallery
           : name.startsWith('config/') ? stagedConfig : null;
       if (!root) throw invalidArchive('备份包含未知条目');
-      const prefix = name.startsWith('data/projects/') ? 'data/projects/'
+      const prefix = root === stagedFlows ? 'data/workflows/' : name.startsWith('data/projects/') ? 'data/projects/'
         : name.startsWith('data/gallery/') ? 'data/gallery/' : 'config/';
       const relative = safeArchiveRelative(name.slice(prefix.length), '备份文件路径');
       const absolute = archivePathWithin(root, relative, '备份文件路径');
@@ -204,7 +219,7 @@ export async function stageBackup(entries, staging) {
         if (missing.length) throw invalidArchive(`备份数据库表 ${table} 缺少必要字段：${missing.join('、')}`);
       }
       if (validator.prepare('PRAGMA foreign_key_check').all().length) throw invalidArchive('备份数据库外键关系不完整');
-      backupAssets(validator, stagedProjects, stagedGallery);
+      backupAssets(validator, stagedProjects, stagedGallery, stagedFlows);
     } finally { validator.close(); }
     const stagedModels = path.join(stagedConfig, 'models.json');
     if (existsSync(stagedModels)) {
@@ -218,10 +233,10 @@ export async function stageBackup(entries, staging) {
     throw invalidArchive(`备份校验失败：${error.message || '文件损坏'}`);
   }
 
-  return { stagedDb, stagedProjects, stagedGallery, stagedConfig, stamp };
+  return { stagedDb, stagedProjects, stagedGallery, stagedFlows, stagedConfig, stamp };
 }
 
-export function installBackup({ stagedDb, stagedProjects, stagedGallery, stagedConfig, stamp }) {
+export function installBackup({ stagedDb, stagedProjects, stagedGallery, stagedFlows, stagedConfig, stamp }) {
   // Checkpoint before taking the rollback copy so it includes recent writes.
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const safety = path.join(DATA_ROOT, 'backups', stamp);
@@ -230,6 +245,7 @@ export function installBackup({ stagedDb, stagedProjects, stagedGallery, stagedC
     if (existsSync(path.join(DATA_ROOT, 'app.db'))) cpSync(path.join(DATA_ROOT, 'app.db'), path.join(safety, 'app.db'));
     if (existsSync(PROJECTS_ROOT)) cpSync(PROJECTS_ROOT, path.join(safety, 'projects'), { recursive: true });
     if (existsSync(GALLERY_ROOT)) cpSync(GALLERY_ROOT, path.join(safety, 'gallery'), { recursive: true });
+    if (existsSync(flowRoot)) cpSync(flowRoot, path.join(safety, 'workflows'), { recursive: true });
     if (existsSync(MODELS_CONFIG_PATH)) cpSync(MODELS_CONFIG_PATH, path.join(safety, 'models.json'));
   } catch (error) {
     throw httpError(500, 'restore.safetyBackupFailed', `无法创建恢复前安全备份：${error.message}`, { message: error.message });
@@ -242,10 +258,12 @@ export function installBackup({ stagedDb, stagedProjects, stagedGallery, stagedC
     rmSync(path.join(DATA_ROOT, 'app.db'), { force: true });
     rmSync(PROJECTS_ROOT, { recursive: true, force: true });
     rmSync(GALLERY_ROOT, { recursive: true, force: true });
+    rmSync(flowRoot, { recursive: true, force: true });
     rmSync(MODELS_CONFIG_PATH, { force: true });
     cpSync(stagedDb, path.join(DATA_ROOT, 'app.db'));
     cpSync(stagedProjects, PROJECTS_ROOT, { recursive: true });
     cpSync(stagedGallery, GALLERY_ROOT, { recursive: true });
+    cpSync(stagedFlows, flowRoot, { recursive: true });
     if (existsSync(path.join(stagedConfig, 'models.json'))) {
       mkdirSync(path.dirname(MODELS_CONFIG_PATH), { recursive: true });
       cpSync(path.join(stagedConfig, 'models.json'), MODELS_CONFIG_PATH);
@@ -257,10 +275,12 @@ export function installBackup({ stagedDb, stagedProjects, stagedGallery, stagedC
       rmSync(path.join(DATA_ROOT, 'app.db'), { force: true });
       rmSync(PROJECTS_ROOT, { recursive: true, force: true });
       rmSync(GALLERY_ROOT, { recursive: true, force: true });
+      rmSync(flowRoot, { recursive: true, force: true });
       rmSync(MODELS_CONFIG_PATH, { force: true });
       if (existsSync(path.join(safety, 'app.db'))) cpSync(path.join(safety, 'app.db'), path.join(DATA_ROOT, 'app.db'));
       if (existsSync(path.join(safety, 'projects'))) cpSync(path.join(safety, 'projects'), PROJECTS_ROOT, { recursive: true });
       if (existsSync(path.join(safety, 'gallery'))) cpSync(path.join(safety, 'gallery'), GALLERY_ROOT, { recursive: true });
+      if (existsSync(path.join(safety, 'workflows'))) cpSync(path.join(safety, 'workflows'), flowRoot, { recursive: true });
       if (existsSync(path.join(safety, 'models.json'))) { mkdirSync(path.dirname(MODELS_CONFIG_PATH), { recursive: true }); cpSync(path.join(safety, 'models.json'), MODELS_CONFIG_PATH); }
     } catch { /* the safety copy is retained for manual recovery */ }
     throw Object.assign(httpError(500, 'restore.writeFailed', `恢复写入失败，已尝试回滚到安全备份：${error.message}`, { message: error.message }), { restartRequired: true });

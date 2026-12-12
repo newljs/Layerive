@@ -10,7 +10,8 @@ import { CompareImagePicker } from './CompareImagePicker';
 import { workspacePlugins, taskKindForOperation } from './plugins/registry';
 import type { TaskKind } from './plugins/types';
 import { localEditStageKeys, removeElementStageKey } from './plugins/definitions';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LeaveGuard } from './navigation/MainNavigation';
+import { lazy, Suspense, useImperativeHandle, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, readFileAsDataUrl, thumbUrl } from './api';
 import { useConfirm } from './ConfirmDialog';
 import { Icon, type IconName } from './Icon';
@@ -26,6 +27,7 @@ function serializeDraftRecovery(snapshot: Record<string, unknown>) {
   return JSON.stringify(cached);
 }
 
+const VectorDialog = lazy(() => import('./VectorDialog'));
 const PromptGalleryModal = lazy(() => import('./PromptGalleryModal').then(module => ({ default: module.PromptGalleryModal })));
 
 const {
@@ -43,13 +45,14 @@ type Props = {
   activeModel: string;
   activeVisionModel: string;
   onBack: () => void;
+  leaveGuard: React.Ref<LeaveGuard>;
   onModels: () => void;
   onProjectChanged: () => void;
   notify: (message: string, kind?: 'success' | 'error') => void;
 };
 const removeBackgroundStageKeys: Record<string, TranslationKey> = { planning: 'ws.removeBackgroundStagePlanning', generating: 'ws.removeBackgroundStageGenerating', validating: 'ws.removeBackgroundStageValidating' };
 
-const operationKeys: Record<string, TranslationKey> = { fusion: 'op.fusion', auto: 'op.auto', upload: 'op.upload', text_to_image: 'op.text_to_image', image_to_image: 'op.image_to_image', edit_prompt: 'op.edit_prompt', batch_edit: 'op.batch_edit', batch_generate: 'op.batch_generate', edit_text: 'op.edit_text', recognize_text: 'op.recognize_text', local_edit: 'op.local_edit', remove_element: 'op.remove_element', outpaint: 'op.outpaint', enhance: 'op.enhance', remove_watermark: 'op.remove_watermark', remove_background: 'op.remove_background', extract_asset: 'op.extract_asset', gallery_analyze: 'op.gallery_analyze' };
+const operationKeys: Record<string, TranslationKey> = { vectorize: 'svg.title', fusion: 'op.fusion', auto: 'op.auto', upload: 'op.upload', text_to_image: 'op.text_to_image', image_to_image: 'op.image_to_image', edit_prompt: 'op.edit_prompt', batch_edit: 'op.batch_edit', batch_generate: 'op.batch_generate', edit_text: 'op.edit_text', recognize_text: 'op.recognize_text', local_edit: 'op.local_edit', remove_element: 'op.remove_element', outpaint: 'op.outpaint', enhance: 'op.enhance', remove_watermark: 'op.remove_watermark', remove_background: 'op.remove_background', extract_asset: 'op.extract_asset', gallery_analyze: 'op.gallery_analyze' };
 const localeFor = (language: Language) => (language === 'zh' ? 'zh-CN' : 'en-US');
 const formatTime = (value: string, language: Language) => new Intl.DateTimeFormat(localeFor(language), { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 
@@ -417,7 +420,7 @@ function ModelLogsModal({ projectId, onClose }: { projectId: string; onClose: ()
   );
 }
 
-export function WorkspaceView({ projectId, models, activeModel, activeVisionModel, onBack, onModels, onProjectChanged, notify }: Props) {
+export function WorkspaceView({ leaveGuard, projectId, models, activeModel, activeVisionModel, onBack, onModels, onProjectChanged, notify }: Props) {
   const { language, t } = useLanguage();
   const confirm = useConfirm();
   const recipeCatalog = useRecipeCatalog();
@@ -458,6 +461,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   const [activeTask, setActiveTask] = useState<ActiveImageTask | null>(null);
   const [uploading, setUploading] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'failed'>('saved');
+  const [vectorOpen, setVectorOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareMode, setCompareMode] = useState<'side' | 'slider'>('side');
   const [compareImageId, setCompareImageId] = useState<string | null>(null);
@@ -1787,13 +1791,11 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
     catch (error) { notify((error as Error).message, 'error'); }
   }
 
-  async function leaveWorkspace(destination: () => void) {
-    if (!await flushDraft()) {
-      notify(t('ws.draftSaveFailed'), 'error');
-      return;
-    }
-    destination();
-  }
+  useImperativeHandle(leaveGuard, () => async () => {
+    const saved = await flushDraft();
+    if (!saved) notify(t('ws.draftSaveFailed'), 'error');
+    return saved;
+  });
 
   async function removeVersion(version: Version) {
     if (!bundle) return;
@@ -1881,7 +1883,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
     <main className={`workspace-shell ${fusionMode || extractMode || removeElementMode ? 'fusion-workspace' : ''}`}>
       <header className="workspace-topbar">
         <div className="workspace-title-group">
-          <button className="back-button compact" onClick={() => void leaveWorkspace(onBack)}>← {t('ws.backToList')}</button>
+          <button className="back-button compact" aria-label={t('ws.backToList')} onClick={onBack}>← <span>{t('ws.backToList')}</span></button>
           <span className="header-divider" />
           <span className="project-name-field">
             <input className="project-name-input" defaultValue={bundle.project.name} onBlur={(event) => void rename(event.target.value)} aria-label={t('ws.projectNameAria')} title={t('ws.renameHintTitle')} />
@@ -1899,7 +1901,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
           <button className="icon-button theme-toggle" onClick={toggleTheme} title={theme === 'dark' ? t('common.switchToLight') : t('common.switchToDark')} aria-label={t('common.toggleTheme')}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} /></button>
           <LanguageToggle />
           <button className="icon-button" title={t('ws.logsTitle')} aria-label={t('ws.logsTitle')} onClick={() => setModelLogsOpen(true)}><Icon name="logs" size={17} /></button>
-          <button className="icon-button" title={t('mc.title')} onClick={() => void leaveWorkspace(onModels)}><Icon name="sliders" size={17} /></button>
+          <button className="icon-button" title={t('mc.title')} onClick={onModels}><Icon name="sliders" size={17} /></button>
         </div>
       </header>
 
@@ -1917,12 +1919,15 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
           <div className="canvas-toolbar">
             <div className="canvas-toolbar-main">
               <div className="canvas-context">{currentVersion ? <><strong>V{currentVersion.number}</strong><span>{<PluginOperationName operation={currentVersion.operation} fallback={currentVersion.operation && operationKeys[currentVersion.operation] ? t(operationKeys[currentVersion.operation]) : currentVersion.operation} />}</span></> : <span>{t('ws.projectCanvas')}</span>}</div>
-              <div className="canvas-actions"><button disabled={!currentImage} onClick={() => changeZoom(-0.25)} aria-label={t('common.zoomOut')}><Icon name="minus" size={14} /></button><button className="zoom-label" disabled={!currentImage} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button><button disabled={!currentImage} onClick={() => changeZoom(0.25)} aria-label={t('common.zoomIn')}><Icon name="plus" size={14} /></button><button disabled={!currentImage} onClick={openCompare}>{t('ws.compare')}</button><a className={!currentImage ? 'disabled' : ''} href={currentImage?.url} download>{t('common.download')}</a>{currentVersion && currentVersion.outputs.length > 1 && <button className="download-version-zip" title={t('ws.downloadZipTitle', { count: currentVersion.outputs.length })} onClick={() => api.downloadVersionImages(projectId, currentVersion.id)}><Icon name="download" size={13} /> ZIP</button>}</div>
+              <div className="canvas-actions"><button disabled={!currentImage} onClick={() => changeZoom(-0.25)} aria-label={t('common.zoomOut')}><Icon name="minus" size={14} /></button><button className="zoom-label" disabled={!currentImage} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button><button disabled={!currentImage} onClick={() => changeZoom(0.25)} aria-label={t('common.zoomIn')}><Icon name="plus" size={14} /></button><button disabled={!currentImage} onClick={openCompare}>{t('ws.compare')}</button>{currentImage?.sourceType === 'vector' && <a href={api.vectorUrl(projectId, currentImage.id)} download>{t('svg.download')}</a>}<a className={!currentImage ? 'disabled' : ''} href={currentImage?.url} download>{t('common.download')}</a>{currentVersion && currentVersion.outputs.length > 1 && <button className="download-version-zip" title={t('ws.downloadZipTitle', { count: currentVersion.outputs.length })} onClick={() => api.downloadVersionImages(projectId, currentVersion.id)}><Icon name="download" size={13} /> ZIP</button>}</div>
             </div>
             <ScrollableImageTools>
               <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!localEditMode && !localEditRect && editToolDisabled} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
               <ImagePluginButton tool={workspacePlugins.remove_element.tool} active={Boolean(removeElementMode || removeElementRect)} disabled={!removeElementMode && !removeElementRect && editToolDisabled} onClick={(removeElementMode || removeElementRect) ? closeRemoveElement : startRemoveElement} />
               <ImagePluginButton tool={workspacePlugins.extract_asset.tool} active={Boolean(extractMode || extractRect)} disabled={!extractMode && !extractRect && editToolDisabled} onClick={(extractMode || extractRect) ? closeExtract : startExtract} />
+              <button disabled={!currentImage || generating || uploading || visionBusy} onClick={() => {
+                setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); setVectorOpen(true);
+              }}><Icon name="vector" size={17} />{t('svg.title')}</button>
               <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!outpaintMode && editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={editToolDisabled} />
@@ -2094,6 +2099,16 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
         </aside>
       </section>
 
+      {vectorOpen && currentImage && <Suspense fallback={null}>
+        <VectorDialog key={currentImage.id} projectId={projectId} image={currentImage} vision={selectedVisionModel} close={() => setVectorOpen(false)}
+          saved={data => {
+            setBundle(data);
+            const output = data.images.find(item => item.id === data.project.currentImageId);
+            if (output) useImage(output);
+            setVectorOpen(false);
+            notify(t('svg.saved'), 'success');
+          }} />
+      </Suspense>}
       {compareOpen && currentImage && compareImage && <div className="modal-backdrop compare-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCompareOpen(false)}>
         <section className="compare-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title">
           <div className="modal-heading">
