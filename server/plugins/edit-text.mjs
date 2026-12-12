@@ -34,7 +34,11 @@ async function prepare(host, image, { visionModel, changeList, coordinateConstra
   const planning = await callVision(visionModel, image, `根据图片内容和下面的文字替换项，为图片编辑模型生成一条准确中文提示词。只允许修改列出的文字，必须保留其他文字以及人物、背景、构图、配色、风格、尺寸和物体不变；新文字需要保持原位置、层级、字体风格、字号和颜色，除非替换文本长度导致微小的排版调整。若替换项给出框选区域，必须在 edit_prompt 中保留该精确区域约束，禁止改动框外内容。返回严格 JSON：{"edit_prompt":"..."}。\n替换项：\n${changeList}`, signal, { projectId, taskId, operationType: 'edit_text', phase: '改字提示词规划' });
   const planned = parseVisionJson(planning);
   const fallback = `仅修改以下图片文字，其他所有画面元素、文字、构图、人物、背景、色彩、风格与尺寸均保持不变。${changeList}`;
-  const prompt = `${String(planned.edit_prompt || planned.prompt || fallback).trim()}${coordinateConstraints ? `\n精确区域约束：${coordinateConstraints}。框外内容不得改动。` : ''}`;
+  const colorConstraints = [
+    '仅修改清单指定的文字。替换文字沿用原文字的填色、透明度、描边和阴影。新增文字的配色与同类文字协调。用户明确指定新颜色时，仅对指定文字应用。',
+    '删除文字后，以文字周围紧邻的背景颜色、亮度和纹理修补覆盖处。其余文字、背景和图形保留原有色相、饱和度和明暗关系，避免整体调色。',
+  ].join('\n');
+  const prompt = `${String(planned.edit_prompt || planned.prompt || fallback).trim()}${coordinateConstraints ? `\n精确区域约束：${coordinateConstraints}。框外内容不得改动。` : ''}\n${colorConstraints}`;
   return { image, prompt, outputMetadata: { textRecognition: textEdit } };
 }
 
