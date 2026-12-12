@@ -25,11 +25,6 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-async function readFileAsBase64(file: File) {
-  const dataUrl = await readFileAsDataUrl(file);
-  return dataUrl.replace(/^data:[^;]+;base64,/, '');
-}
-
 function downloadFile(url: string) {
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -43,10 +38,15 @@ function runImagePlugin(id: string, pluginId: string, input: Record<string, unkn
   return request<GenerateResult>('/api/projects/' + encodeURIComponent(id) + '/plugins/' + encodeURIComponent(pluginId) + '/run', { method: 'POST', body: JSON.stringify(input) });
 }
 
+export type TrashedProject = { id: string; name: string; deletedAt: string; bytes: number };
+
 export const api = {
   imagePlugins: () => request<{ plugins: ImagePluginManifest[]; errors?: { directory: string; message: string }[] }>('/api/plugins'),
   runImagePlugin,
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
+  listTrashedProjects: () => request<{ projects: TrashedProject[] }>('/api/projects/trash'),
+  restoreProject: (id: string) => request<{ ok: boolean }>('/api/projects/trash/' + encodeURIComponent(id), { method: 'POST' }),
+  purgeProject: (id: string) => request<{ ok: boolean }>('/api/projects/trash/' + encodeURIComponent(id), { method: 'DELETE' }),
   createProject: (input: { name: string; description?: string; defaultModelId?: string }) =>
     request<ProjectBundle>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
   getProject: (id: string) => request<ProjectBundle>(`/api/projects/${id}`),
@@ -55,15 +55,11 @@ export const api = {
   deleteProject: (id: string) => request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
   duplicateProject: (id: string) => request<ProjectBundle>(`/api/projects/${id}/duplicate`, { method: 'POST' }),
   exportProject: (id: string) => downloadFile(`/api/projects/${id}/export`),
-  importProject: async (file: File) => {
-    const data = await readFileAsBase64(file);
-    return request<ProjectBundle>('/api/projects/import', { method: 'POST', body: JSON.stringify({ data }) });
-  },
+  importProject: (file: File) =>
+    request<ProjectBundle>('/api/projects/import', { method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' } }),
   downloadBackup: () => downloadFile('/api/backup'),
-  restoreBackup: async (file: File) => {
-    const data = await readFileAsBase64(file);
-    return request<{ ok: boolean; restartRequired: boolean; safetyBackup: string }>('/api/backup/restore', { method: 'POST', body: JSON.stringify({ data }) });
-  },
+  restoreBackup: (file: File) =>
+    request<{ ok: boolean; restartRequired: boolean; safetyBackup: string }>('/api/backup/restore', { method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' } }),
   deleteVersion: (projectId: string, versionId: string, force = false) =>
     request<ProjectBundle>(`/api/projects/${projectId}/versions/${versionId}${force ? '?force=1' : ''}`, { method: 'DELETE' }),
   downloadVersionImages: (projectId: string, versionId: string) =>

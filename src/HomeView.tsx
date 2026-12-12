@@ -1,5 +1,6 @@
+import { storageGet, storageSet } from './localPreferences';
 import { useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, type TrashedProject } from './api';
 import { Icon } from './Icon';
 import { useConfirm } from './ConfirmDialog';
 import { LanguageToggle, useLanguage, type Language } from './i18n';
@@ -27,9 +28,12 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'recent' | 'favorite'>('all');
-  const [viewMode, setViewMode] = useState<'card' | 'list'>(() => (localStorage.getItem('pixelflow.view-mode') === 'list' ? 'list' : 'card'));
+  const [viewMode, setViewMode] = useState<'card' | 'list'>(() => (storageGet('pixelflow.view-mode') === 'list' ? 'list' : 'card'));
   const [createOpen, setCreateOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
+  const [trash, setTrash] = useState<TrashedProject[] | null>(null);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [trashPending, setTrashPending] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -52,7 +56,7 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
 
   function switchViewMode(mode: 'card' | 'list') {
     setViewMode(mode);
-    localStorage.setItem('pixelflow.view-mode', mode);
+    storageSet('pixelflow.view-mode', mode);
   }
 
   async function toggleFavorite(project: Project) {
@@ -116,6 +120,30 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
     }
   }
 
+  async function loadTrash() {
+    setTrashLoading(true);
+    try { setTrash((await api.listTrashedProjects()).projects); }
+    catch (error) { notify((error as Error).message, 'error'); }
+    finally { setTrashLoading(false); }
+  }
+
+  async function updateTrash(project: TrashedProject, permanently: boolean) {
+    setTrashPending(project.id);
+    try {
+      if (permanently) await api.purgeProject(project.id);
+      else await api.restoreProject(project.id);
+      setTrash(current => current?.filter(item => item.id !== project.id) ?? null);
+      notify(t(permanently ? 'home.purgeDone' : 'home.restoreProjectDone'));
+      if (!permanently) await onRefreshProjects();
+    } catch (error) {
+      if (permanently) throw error;
+      notify((error as Error).message, 'error');
+    } finally { setTrashPending(null); }
+  }
+
+  const trashSize = new Intl.NumberFormat(localeFor(language), {
+    style: 'unit', unit: 'megabyte', maximumFractionDigits: 1,
+  });
   const projectActions = (project: Project) => (
     <>
       <button className={`star-button ${project.isFavorite ? 'active' : ''}`} title={project.isFavorite ? t('home.unfavorite') : t('home.favorite')} onClick={() => void toggleFavorite(project)}><Icon name={project.isFavorite ? 'starFilled' : 'star'} size={16} /></button>
@@ -142,7 +170,7 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
         <nav aria-label={t('home.navMain')}>
           <button className="nav-icon active" aria-label={t('home.navProjects')}><Icon name="grid" size={19} /></button>
           <button className="nav-icon" aria-label={t('home.navModels')} onClick={onModels}><Icon name="models" size={19} /></button>
-          <button className="nav-icon" aria-label={t('home.navData')} onClick={() => setDataOpen(true)}><Icon name="data" size={19} /></button>
+          <button className="nav-icon" aria-label={t('home.navData')} onClick={() => { setTrash(null); setDataOpen(true); }}><Icon name="data" size={19} /></button>
         </nav>
       </aside>
 
@@ -278,6 +306,25 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
                 <h3>{t('home.restoreTitle')}</h3>
                 <p>{t('home.restoreDesc')}</p>
                 <button className="button secondary" disabled={restoring} onClick={() => restoreRef.current?.click()}>{restoring ? t('home.restoring') : t('home.restoreAction')}</button>
+              </article>
+              <article className="trash-section">
+                <h3>{t('home.trashTitle')}</h3>
+                {trash === null && <button className="button secondary" disabled={trashLoading} onClick={() => void loadTrash()}>
+                  {t(trashLoading ? 'home.trashLoading' : 'home.trashLoad')}
+                </button>}
+                {trash?.length === 0 && <p>{t('home.trashEmpty')}</p>}
+                {trash?.map(project => <div className="trash-project" key={project.id}>
+                  <div><strong>{project.name}</strong><p>{formatUpdated(project.deletedAt)} · {trashSize.format(project.bytes / 1_000_000)}</p></div>
+                  <div className="trash-actions">
+                    <button className="button secondary" disabled={trashPending !== null} onClick={() => void updateTrash(project, false)}>{t('home.restoreProject')}</button>
+                    <button className="button secondary danger-hover" disabled={trashPending !== null} onClick={() => void confirm({
+                      title: t('home.purgeProject'),
+                      message: t('home.purgeConfirm', { name: project.name }),
+                      confirmLabel: t('home.purgeProject'),
+                      onConfirm: () => updateTrash(project, true),
+                    })}>{t('home.purgeProject')}</button>
+                  </div>
+                </div>)}
               </article>
             </div>
           </section>

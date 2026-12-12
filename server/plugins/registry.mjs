@@ -11,6 +11,7 @@ export function createPluginRegistry(definitions) {
       !Number.isFinite(timeoutMs) || timeoutMs <= 0 ||
       !Array.isArray(requirements?.image) || !requirements.image.every(value => typeof value === 'string' && value.length > 0) ||
       typeof requirements.vision !== 'boolean' ||
+      (definition.preserveCanvas != null && typeof definition.preserveCanvas !== 'boolean') ||
       typeof definition.create !== 'function' || typeof definition.prepare !== 'function' ||
       typeof definition.taskInput !== 'function' ||
       (definition.processOutput != null && typeof definition.processOutput !== 'function')) {

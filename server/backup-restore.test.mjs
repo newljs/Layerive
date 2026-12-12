@@ -42,6 +42,10 @@ test('backup restore rejects unsafe archives before replacement and preserves a 
   };
 
   const project = await post('/projects', { name: '恢复校验项目' }, 201);
+  const uploaded = await post('/projects/' + project.project.id + '/images', {
+    data: makeDemoPng('archive fixture', 64, 64).toString('base64'), mimeType: 'image/png',
+  }, 201);
+  const image = uploaded.images[0];
   await post('/gallery', { title: '恢复校验条目', prompt: '一只猫' }, 201);
   const backupResponse = await fetch(`${base}/api/backup`);
   assert.equal(backupResponse.status, 200);
@@ -73,7 +77,26 @@ test('backup restore rejects unsafe archives before replacement and preserves a 
   await post('/backup/restore', { data: malformedArchive.toString('base64') }, 400);
   assert.equal((await (await fetch(`${base}/api/projects`)).json()).projects.length, 1, 'schema validation must also leave live data intact');
 
-  const restored = await post('/backup/restore', { data: backup.toString('base64') }, 200);
+  // Check the Windows path form regardless of the host running this test.
+  const stagedDbPath = path.join(fixture, 'legacy-backup.db');
+  await writeFile(stagedDbPath, entries.get('data/app.db'));
+  const legacyDb = new DatabaseSync(stagedDbPath);
+  try {
+    legacyDb.prepare("UPDATE images SET file_path = replace(file_path, '/', char(92))").run();
+  } finally { legacyDb.close(); }
+  entries.set('data/app.db', await readFile(stagedDbPath));
+  const imageEntry = 'data/projects' + image.url.slice('/files'.length);
+  const asZip = list => createZip(list.map(([name, data]) => ({ name, data })));
+  const sendZip = buffer => fetch(base + '/api/backup/restore', {
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: buffer,
+  });
+  const incomplete = await sendZip(asZip([...entries].filter(([name]) => name !== imageEntry)));
+  assert.equal(incomplete.status, 400);
+  assert.equal((await incomplete.json()).code, 'archive.missingAsset');
+  assert.equal((await fetch(base + image.url)).status, 200);
+  const response = await sendZip(asZip([...entries]));
+  assert.equal(response.status, 200);
+  const restored = await response.json();
   assert.equal(restored.restartRequired, true);
   if (child.exitCode == null) await once(child, 'exit');
   assert.equal(child.exitCode, 75, logs);
@@ -103,6 +126,9 @@ test('backup restore rejects unsafe archives before replacement and preserves a 
   for (let i = 0; i < 100 && !/127\.0\.0\.1:\d+/.test(restartedLogs); i += 1) await pause(30);
   const restartedBase = restartedLogs.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
   assert.ok(restartedBase, restartedLogs);
+  assert.equal((await fetch(restartedBase + image.url)).status, 200);
+  const exported = readZip(Buffer.from(await (await fetch(restartedBase + '/api/projects/' + project.project.id + '/export')).arrayBuffer()));
+  assert.ok([...exported.keys()].some(name => name.startsWith('files/uploads/')));
   const upload = await fetch(`${restartedBase}/api/projects/${project.project.id}/images`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ data: makeDemoPng('restored upload', 12, 8).toString('base64'), mimeType: 'image/png' }),

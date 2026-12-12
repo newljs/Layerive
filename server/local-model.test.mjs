@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -18,6 +19,8 @@ test('local services: persistence, optional auth, image generation/editing and v
   const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#637b9c' } }).png().toBuffer();
   const calls = [];
   let providerStatus = 200;
+  let imageBytes = png;
+  let waitForImage = null;
   const provider = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -26,7 +29,10 @@ test('local services: persistence, optional auth, image generation/editing and v
     res.writeHead(providerStatus, { 'Content-Type': 'application/json' });
     if (providerStatus !== 200) return res.end(JSON.stringify({ error: { message: 'fixture failure' } }));
     if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'local/image' }] }));
-    if (req.url === '/v1/images/generations' || req.url === '/v1/images/edits') return res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+    if (req.url === '/v1/images/generations' || req.url === '/v1/images/edits') {
+      await waitForImage;
+      return res.end(JSON.stringify({ data: [{ b64_json: imageBytes.toString('base64') }] }));
+    }
     const content = JSON.stringify({ segments: [{ id: 'title', text: 'Local text', context: 'center' }] });
     if (req.url === '/v1/responses') return res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }] }));
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
@@ -79,14 +85,21 @@ test('local services: persistence, optional auth, image generation/editing and v
   await request('/models/test-config', { ...imageInput, provider: 'openai' }, 400);
   await request('/models/test-config', { ...visionInput, provider: 'openai' }, 400);
   const { project } = await request('/projects', { name: 'Local fixture' }, 201);
-  async function generate(input) {
-    const started = await request(`/projects/${project.id}/generate`, { modelId: imageModel.id, prompt: 'A blue square', params: { size: '1024x1024', count: 1 }, ...input }, 202);
+  async function startGeneration(input) {
+    return request(`/projects/${project.id}/generate`, { modelId: imageModel.id, prompt: 'A blue square', params: { size: '1024x1024', count: 1 }, ...input }, 202);
+  }
+  async function finishGeneration(started) {
     let task;
     for (let i = 0; i < 200; i++) {
       task = await request(`/projects/${project.id}/tasks/${started.taskId}`);
       if (task.status !== 'generating') break;
       await pause(30);
     }
+    assert.notEqual(task.status, 'generating');
+    return task;
+  }
+  async function generate(input) {
+    const task = await finishGeneration(await startGeneration(input));
     assert.equal(task.status, 'success', task.error);
   }
   await generate({ operation: 'text_to_image' });
@@ -98,17 +111,17 @@ test('local services: persistence, optional auth, image generation/editing and v
   const editsOnly = await request(`/projects/${project.id}/generate`, { modelId: 'legacy-image', prompt: 'Text only' }, 400);
   assert.equal(editsOnly.code, 'model.unsupportedOperation');
   const editWithoutImage = await request(`/projects/${project.id}/generate`, { modelId: 'legacy-image', operation: 'edit_prompt', prompt: 'Missing source' }, 400);
-  assert.equal(editWithoutImage.code, 'model.unsupportedOperation');
+  assert.equal(editWithoutImage.code, 'image.required');
   const generateOnly = { ...imageInput, capabilities: ['text_to_image'] };
   await request(`/models/${imageModel.id}`, generateOnly, 200, 'PATCH');
   const { model: updated } = await request(`/models/${imageModel.id}`, { ...generateOnly, capabilities: undefined }, 200, 'PATCH');
   assert.deepEqual(updated.capabilities, ['text_to_image']);
   const callsBeforeRejection = calls.length;
-  const generationWithImage = await request(`/projects/${project.id}/generate`, { modelId: imageModel.id, operation: 'text_to_image', inputImageId: imageId, prompt: 'Still has a source image' }, 400);
-  assert.equal(generationWithImage.code, 'model.unsupportedOperation');
   const watermark = await request(`/projects/${project.id}/remove-watermark`, { modelId: imageModel.id, imageId, visionModelId: visionModel.id }, 400);
   assert.equal(watermark.code, 'model.unsupportedOperation');
   assert.equal(calls.length, callsBeforeRejection);
+  await generate({ operation: 'text_to_image', inputImageId: imageId, prompt: 'Generate independently' });
+  assert.equal(calls.at(-1).url, '/v1/images/generations');
   const recognized = await request(`/projects/${project.id}/recognize-text`, { imageId, visionModelId: visionModel.id });
   assert.equal(recognized.segments[0].text, 'Local text');
   assert.ok(calls.some(c => c.url === '/v1/chat/completions' && c.body.includes('image_url')));
@@ -133,4 +146,70 @@ test('local services: persistence, optional auth, image generation/editing and v
   assert.equal(calls.at(-1).auth, 'Bearer fixture-local-key');
   await generate({ operation: 'text_to_image' });
   assert.equal(calls.at(-1).auth, 'Bearer fixture-local-key');
+
+  const projectRoute = '/projects/' + project.id;
+  const current = await request(projectRoute);
+  const fromVersion = current.versions[0];
+  const requestId = randomUUID();
+  let releaseImage;
+  waitForImage = new Promise(resolve => { releaseImage = resolve; });
+  try {
+    const [first, repeated] = await Promise.all([
+      startGeneration({ requestId, operation: 'edit_prompt', inputImageId: fromVersion.selectedImageId }),
+      startGeneration({ requestId, operation: 'edit_prompt', inputImageId: fromVersion.selectedImageId }),
+    ]);
+    assert.equal(first.taskId, repeated.taskId);
+    const response = await request(projectRoute + '/versions/' + fromVersion.id, {}, 409, 'DELETE');
+    assert.equal(response.code, 'version.inUse');
+    releaseImage();
+    assert.equal((await finishGeneration(first)).status, 'success');
+  } finally {
+    waitForImage = null;
+    releaseImage();
+  }
+  await request(projectRoute, { currentImageId: fromVersion.selectedImageId, draft: { inputImageId: fromVersion.selectedImageId } }, 200, 'PATCH');
+  const removed = await request(projectRoute + '/versions/' + fromVersion.id + '?force=1', {}, 200, 'DELETE');
+  assert.equal(removed.project.currentImageId, removed.versions[0].selectedImageId);
+  assert.equal(removed.project.currentVersionId, removed.versions[0].id);
+  assert.equal(removed.project.draft.inputImageId, null);
+
+  imageBytes = Buffer.from('invalid');
+  const corrupt = await finishGeneration(await startGeneration({ operation: 'text_to_image' }));
+  assert.equal(corrupt.status, 'failed');
+  assert.equal(corrupt.errorCode, 'image.invalidOutput');
+  assert.equal((await request(projectRoute)).versions.length, removed.versions.length);
+  imageBytes = png;
+  providerStatus = 400;
+  const before400 = calls.length;
+  assert.equal((await finishGeneration(await startGeneration({ operation: 'text_to_image' }))).status, 'failed');
+  assert.equal(calls.length - before400, 1);
+
+  const slowBody = JSON.stringify({ draft: { prompt: 'latest draft' } });
+  const slowPatch = http.request(base + '/api' + projectRoute, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(slowBody) },
+  });
+  slowPatch.write(slowBody.slice(0, 5));
+  const slowResponse = once(slowPatch, 'response');
+  await pause(25);
+  await request(projectRoute, { name: 'Renamed while saving' }, 200, 'PATCH');
+  slowPatch.end(slowBody.slice(5));
+  const [patchResponse] = await slowResponse;
+  patchResponse.resume();
+  await once(patchResponse, 'end');
+  assert.equal(patchResponse.statusCode, 200);
+  const afterSave = await request(projectRoute);
+  assert.equal(afterSave.project.name, 'Renamed while saving');
+  assert.equal(afterSave.project.draft.prompt, 'latest draft');
+
+  const trashRoute = '/projects/trash/' + project.id;
+  await request(projectRoute, {}, 200, 'DELETE');
+  const trash = await request('/projects/trash');
+  assert.ok(trash.projects.some(item => item.id === project.id && item.bytes > 0));
+  await request(trashRoute, {});
+  assert.equal((await request(projectRoute)).project.name, afterSave.project.name);
+  await request(projectRoute, {}, 200, 'DELETE');
+  await request(trashRoute, {}, 200, 'DELETE');
+  assert.equal((await request('/projects/trash')).projects.length, 0);
+  assert.equal((await fetch(base + afterSave.images[0].url)).status, 404);
+
 });

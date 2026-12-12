@@ -6,22 +6,25 @@ import { callSeedream, callQwen, callFlux, testNativeImageConnection } from './i
 import imageModelVariants from './image-model-variants.json' with { type: 'json' };
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { readFile, writeFile, readdir } from 'node:fs/promises';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { renameWithRetry } from './file-ops.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import sharp from 'sharp';
-import { APP_ROOT, CONFIG_ROOT, DATA_ROOT, db, closeDatabase, ensureProjectDirs, GALLERY_ROOT, imageDto, now, parseJson, PROJECTS_ROOT, projectDto, uid } from './db.mjs';
+import { APP_ROOT, DATA_ROOT, db, ensureProjectDirs, GALLERY_ROOT, imageDto, now, parseJson, PROJECTS_ROOT, projectDto, uid } from './db.mjs';
 import { makeDemoPng, makeThumbnailPng, readImageDimensions } from './png.mjs';
 import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVisionEndpoint, isSenseNovaTokenChatEndpoint, normalizeBaseUrl, publicModel, readModels, removeModel, reorderModel, SENSENOVA_IMAGE_SIZES, upsertModel, visionApiFormat, visionEndpoint, writeModels } from './models.mjs';
-import { createZip, readZip } from './zip.mjs';
+import { createZip } from './zip.mjs';
+import { body, httpError } from './http-request.mjs';
+import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
+import { archivePathWithin, backupArchiveEntries, collectFiles, installBackup, invalidArchive,
+  safeArchiveRelative, stageBackup, streamZipResponse, withArchiveTransfer, withUploadedArchive } from './archives.mjs';
 import { normalizeLocalImage, normalizeSenseNovaInput, preserveOutsideRegion, preserveOutsideRegions, referenceBytes, validateRect } from './local-edit.mjs';
 
 const PORT = Number(process.env.PIXELFLOW_API_PORT || 8788);
 const HOST = process.env.LAYERIVE_HOST || '127.0.0.1';
 const DIST_ROOT = path.join(APP_ROOT, 'dist');
-const MODELS_CONFIG_PATH = path.join(CONFIG_ROOT, 'models.json');
+const PURGE_ROOT = path.join(DATA_ROOT, '.purged-projects');
 
 // Tasks still marked `generating` when the server starts can never finish —
 // the request died with the previous process. Mark them instead of leaving
@@ -43,6 +46,19 @@ db.prepare(`
     AND EXISTS (SELECT 1 FROM generation_tasks t WHERE t.id = image_versions.task_id AND t.status = 'failed')
 `).run(startupRecoveryAt);
 
+// Finish interrupted purges. An existing project row means the transaction
+// rolled back on shutdown and its directory belongs back under projects.
+if (existsSync(PURGE_ROOT)) {
+  for (const id of readdirSync(PURGE_ROOT)) {
+    const quarantine = archivePathWithin(PURGE_ROOT, id);
+    if (db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id)) {
+      renameSync(quarantine, archivePathWithin(PROJECTS_ROOT, id));
+    } else {
+      rmSync(quarantine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+}
+
 // Backups contain files rather than directory entries. Recreate the standard
 // writable folders for every live project on startup so an empty project (or a
 // project that has only uploads) remains usable after restore.
@@ -56,23 +72,6 @@ const canceledTasks = new Set();
 let restoreInProgress = false;
 const activeServiceRequests = new Set();
 let idleRequestResolvers = [];
-
-const BACKUP_REQUIRED_SCHEMA = {
-  projects: ['id', 'name', 'description', 'cover_image_id', 'default_model_id', 'current_version_id', 'current_image_id', 'draft_json', 'is_favorite', 'deleted_at', 'created_at', 'updated_at'],
-  messages: ['id', 'project_id', 'role', 'message_type', 'content_json', 'created_at'],
-  generation_tasks: ['id', 'project_id', 'user_message_id', 'operation_type', 'model_id', 'model_snapshot_json', 'params_json', 'input_json', 'status', 'error_json', 'started_at', 'finished_at', 'created_at'],
-  image_versions: ['id', 'project_id', 'task_id', 'parent_version_id', 'version_number', 'operation_type', 'selected_image_id', 'status', 'deleted_at', 'created_at'],
-  images: ['id', 'project_id', 'version_id', 'task_id', 'source_type', 'file_path', 'mime_type', 'width', 'height', 'file_size', 'created_at'],
-  version_inputs: ['version_id', 'image_id', 'input_role'],
-};
-// These tables were introduced after the core project/version schema. A
-// missing table is created by db.mjs after restore for backwards-compatible
-// backups, but a present table must still have the expected fields.
-const BACKUP_OPTIONAL_SCHEMA = {
-  text_recognitions: ['image_id', 'vision_model_id', 'vision_model_fingerprint', 'model_name', 'segments_json', 'created_at'],
-  gallery_entries: ['id', 'title', 'category', 'prompt', 'style_prompt', 'image_path', 'source', 'created_at', 'updated_at'],
-  model_execution_logs: ['id', 'project_id', 'task_id', 'model_id', 'model_name', 'model_type', 'operation_type', 'phase', 'status', 'prompt_text', 'request_json', 'response_json', 'reasoning_text', 'duration_ms', 'error_json', 'started_at', 'finished_at', 'created_at'],
-};
 
 function trackTask(taskId, controller, timer, work) {
   runningTasks.set(taskId, controller);
@@ -242,13 +241,6 @@ function zipResponse(res, buffer, downloadName) {
   res.end(buffer);
 }
 
-// Errors carry a stable `code` (plus interpolated `params`) alongside the
-// Chinese text so the bilingual frontend can render localized messages; the
-// text stays authoritative whenever a client does not know the code.
-function httpError(status, code, message, params) {
-  return Object.assign(new Error(message), { status, code, params: params || {} });
-}
-
 // Persisted assistant/system messages carry the same stable code + params pair
 // as HTTP errors so bilingual clients can localize; the Chinese text remains
 // the fallback for clients and historical rows.
@@ -257,51 +249,26 @@ function messageWithCode(message, code, params) {
 }
 
 function restartAfterResponse(res) {
-  res.once('finish', () => {
+  let scheduled = false;
+  const scheduleRestart = () => {
+    if (scheduled) return;
+    scheduled = true;
     setTimeout(() => {
       // Electron and Docker supervise the service and restart it themselves.
       if (process.env.LAYERIVE_ELECTRON === '1' || process.env.LAYERIVE_CONTAINER === '1') process.exit(75);
-      try {
-        spawn(process.execPath, [path.join(APP_ROOT, 'server', 'index.mjs')], { cwd: APP_ROOT, detached: true, stdio: 'ignore', env: process.env }).unref();
-      } catch { /* user can restart manually */ }
-      process.exit(0);
+      server.close();
+      const replacement = spawn(process.execPath, [path.join(APP_ROOT, 'server', 'index.mjs')], {
+        cwd: APP_ROOT, detached: true, stdio: 'ignore', env: process.env, windowsHide: true,
+      });
+      replacement.once('error', error => { console.error(error); process.exit(1); });
+      replacement.once('spawn', () => { replacement.unref(); process.exit(0); });
     }, 300);
-  });
-}
-
-async function body(req, limit = 16 * 1024 * 1024) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw httpError(413, 'request.tooLarge', '请求内容超过大小限制');
-    chunks.push(chunk);
+  };
+  if (res.destroyed || res.writableFinished) scheduleRestart();
+  else {
+    res.once('finish', scheduleRestart);
+    res.once('close', scheduleRestart);
   }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw httpError(400, 'request.badJson', '请求格式不是有效 JSON'); }
-}
-
-function invalidArchive(message) {
-  return Object.assign(new Error(message), { status: 400 });
-}
-
-// Archive paths are attacker-controlled. Convert separators before validation
-// and require a non-empty relative path that cannot escape its assigned root.
-function safeArchiveRelative(value, label = '压缩包路径') {
-  const relative = String(value || '').replaceAll('\\', '/');
-  if (!relative || relative.includes('\0') || relative.startsWith('/') || /^[A-Za-z]:/i.test(relative)
-    || relative.split('/').some((part) => !part || part === '.' || part === '..')) {
-    throw invalidArchive(`${label}无效，不能包含绝对路径或 ..`);
-  }
-  return relative;
-}
-
-function archivePathWithin(root, relative, label) {
-  const base = path.resolve(root);
-  const absolute = path.resolve(base, ...safeArchiveRelative(relative, label).split('/'));
-  if (!absolute.startsWith(`${base}${path.sep}`)) throw invalidArchive(`${label}超出允许目录`);
-  return absolute;
 }
 
 function remapProjectDraft(value, maps) {
@@ -338,6 +305,59 @@ function listProjects() {
     ORDER BY p.updated_at DESC
   `).all();
   return rows.map(projectDto);
+}
+
+async function trashedProjects() {
+  const rows = db.prepare('SELECT id, name, deleted_at FROM projects WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC').all();
+  return Promise.all(rows.map(async row => {
+    const directory = archivePathWithin(PROJECTS_ROOT, row.id);
+    const files = await collectFiles(directory, '').catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    let bytes = 0;
+    for (const file of files) bytes += (await stat(file.absolute)).size;
+    return { id: row.id, name: row.name, deletedAt: row.deleted_at, bytes };
+  }));
+}
+
+async function restoreTrashedProject(projectId) {
+  const result = db.prepare('UPDATE projects SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL')
+    .run(now(), projectId);
+  if (!result.changes) throw httpError(404, 'project.notFound', '项目不存在');
+}
+
+async function purgeTrashedProject(projectId) {
+  const project = db.prepare('SELECT id FROM projects WHERE id = ? AND deleted_at IS NOT NULL').get(projectId);
+  if (!project) throw httpError(404, 'project.notFound', '项目不存在');
+  if (db.prepare("SELECT 1 FROM generation_tasks WHERE project_id = ? AND status = 'generating' LIMIT 1").get(projectId)) {
+    throw httpError(409, 'project.purgeBusy', '项目还有任务在运行，请等待任务结束后再永久删除');
+  }
+  const original = archivePathWithin(PROJECTS_ROOT, projectId);
+  const quarantine = archivePathWithin(PURGE_ROOT, projectId);
+  const hasFiles = existsSync(original);
+  if (hasFiles) {
+    mkdirSync(PURGE_ROOT, { recursive: true });
+    renameSync(original, quarantine);
+  }
+  try {
+    db.exec('BEGIN');
+    db.prepare('DELETE FROM version_inputs WHERE version_id IN (SELECT id FROM image_versions WHERE project_id = ?) OR image_id IN (SELECT id FROM images WHERE project_id = ?)').run(projectId, projectId);
+    db.prepare('DELETE FROM text_recognitions WHERE image_id IN (SELECT id FROM images WHERE project_id = ?)').run(projectId);
+    for (const table of ['model_execution_logs', 'messages', 'images', 'image_versions', 'generation_tasks']) {
+      db.prepare('DELETE FROM ' + table + ' WHERE project_id = ?').run(projectId);
+    }
+    db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    if (hasFiles) renameSync(quarantine, original);
+    throw error;
+  }
+  if (hasFiles) {
+    await rm(quarantine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch(error => console.error('无法清理已删除项目目录，将在下次启动重试：', error.message));
+  }
 }
 
 function bundle(projectId) {
@@ -439,8 +459,12 @@ function isSenseNovaImageModel(model) {
   return model.provider === 'sensenova' && imageApiFormat(model) === 'openai_images';
 }
 
+function projectImagePath(image) {
+  return archivePathWithin(archivePathWithin(PROJECTS_ROOT, image.project_id), image.file_path, '项目图片路径');
+}
+
 async function providerInputBytes(image) {
-  return image.buffer || readFile(path.join(PROJECTS_ROOT, image.project_id, image.file_path));
+  return image.buffer || readFile(projectImagePath(image));
 }
 
 function providerInputs(image) {
@@ -462,7 +486,10 @@ async function callOpenAi(model, prompt, params, inputImage, signal) {
   const background = params.transparent && outputFormat !== 'jpeg' ? 'transparent' : 'opaque';
   if (inputImage && isSenseNova) {
     const images = await Promise.all(providerInputs(inputImage).map(async (image) => {
-      const normalized = await normalizeSenseNovaInput(await providerInputBytes(image), size);
+      const normalized = image.senseNovaNormalized
+        ? image
+        : await normalizeSenseNovaInput(await providerInputBytes(image),
+          inputImage.senseNovaNormalized ? undefined : size, { fillCanvas: Boolean(inputImage.senseNovaNormalized) });
       return { image_url: `data:${normalized.mime_type};base64,${normalized.buffer.toString('base64')}` };
     }));
     headers['Content-Type'] = 'application/json';
@@ -535,6 +562,7 @@ async function callGemini(model, prompt, params, inputImage, signal) {
   const officialFormat = revisedApi || new URL(baseUrl).hostname === 'generativelanguage.googleapis.com';
   const [width, height] = (params.size || '1024x1024').split('x').map(Number);
   const scale = Math.sqrt(width * height);
+  const aspect = inputImage?.editCanvasSource || { width, height };
   const imageSize = scale < 1536 ? '1K' : scale < 3072 ? '2K' : '4K';
   const input = inputImage
     ? [{ type: 'text', text: prompt }, ...await Promise.all(providerInputs(inputImage).map(async (image) => ({ type: 'image', mime_type: image.mime_type, data: (await providerInputBytes(image)).toString('base64') })))]
@@ -549,7 +577,7 @@ async function callGemini(model, prompt, params, inputImage, signal) {
       // maps its existing size picker to the provider's aspect-ratio field.
       response_format: { type: 'image',
         ...(!officialFormat || outputFormat === 'jpeg' ? { mime_type: outputMimeType(outputFormat) } : {}),
-        aspect_ratio: officialFormat ? geminiAspectRatio(width, height, model.model) : aspectRatioForSize(params.size),
+        aspect_ratio: officialFormat ? geminiAspectRatio(aspect.width, aspect.height, model.model) : aspectRatioForSize(params.size),
         ...(revisedApi ? { image_size: imageSize } : {}) },
     }),
     signal,
@@ -744,7 +772,7 @@ async function callImageProviderBatch(model, prompts, params, inputImage, signal
   // twice), a supplement wave would just hammer the platform again. Gateways
   // that rejected the batch for other reasons still get the count=1 retry.
   const allRateLimited = errors.length > 0 && errors.every(isRateLimitError);
-  if (nativeBatch && missing > 0 && !allRateLimited) {
+  if (nativeBatch && desired > 1 && missing > 0 && !allRateLimited && !errors.some(error => error.status >= 400 && error.status < 500 && !isRateLimitError(error))) {
     const supplements = await mapWithConcurrency(Array.from({ length: missing }, () => prompts[0]), IMAGE_BATCH_CONCURRENCY, (prompt) =>
       callImageWithRetry(model, prompt, { ...params, count: 1 }, inputImage, signal, { ...logContext, phase: `${logContext?.phase || '图像生成'} · 补发` }));
     if (signal.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
@@ -824,7 +852,7 @@ async function callVision(model, image, instruction, signal, logContext = null, 
   const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 && options.timeoutMs <= 300000 ? options.timeoutMs : 120000;
   // image 通常来自数据库行（按 file_path 读盘）；gallery 分析直接携带 buffer。
   const images = await Promise.all((Array.isArray(image) ? image : [image]).map(async (item) => {
-    const encoded = (item.buffer || await readFile(path.join(PROJECTS_ROOT, item.project_id, item.file_path))).toString('base64');
+    const encoded = (item.buffer || await readFile(projectImagePath(item))).toString('base64');
     return { encoded, mimeType: item.mime_type, dataUrl: `data:${item.mime_type};base64,${encoded}` };
   }));
   const host = new URL(normalizeBaseUrl(model.baseUrl)).hostname;
@@ -909,14 +937,30 @@ function visionModelOrThrow(config, requestedModelId) {
   return model;
 }
 
-function imageOrThrow(projectId, imageId) {
-  if (!imageId) throw httpError(400, 'image.required', '请先选择一张图片');
-  const image = db.prepare(`
+function visibleProjectImage(projectId, imageId) {
+  if (typeof imageId !== 'string' || !imageId) return null;
+  return db.prepare(`
     SELECT i.* FROM images i
     LEFT JOIN image_versions v ON v.id = i.version_id
     WHERE i.id = ? AND i.project_id = ?
       AND (i.version_id IS NULL OR v.id IS NULL OR v.deleted_at IS NULL)
   `).get(imageId, projectId);
+}
+
+function cleanDraftImages(projectId, draft) {
+  const next = { ...draft };
+  for (const key of ['inputImageId', 'currentImageId']) {
+    if (next[key] && !visibleProjectImage(projectId, next[key])) next[key] = null;
+  }
+  if (Array.isArray(next.fusionImageIds)) {
+    next.fusionImageIds = next.fusionImageIds.filter(id => visibleProjectImage(projectId, id));
+  }
+  return next;
+}
+
+function imageOrThrow(projectId, imageId) {
+  if (!imageId) throw httpError(400, 'image.required', '请先选择一张图片');
+  const image = visibleProjectImage(projectId, imageId);
   if (!image) throw httpError(404, 'image.notFound', '图片不存在或不属于当前项目');
   return image;
 }
@@ -1003,7 +1047,7 @@ async function startImagePlugin(projectId, definition, input) {
 async function saveExtractMaterial(projectId, bytes, mimeType, dimensions) {
   const id = uid();
   const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
-  const relative = path.join('extracts', id + '.' + extension);
+  const relative = path.posix.join('extracts', id + '.' + extension);
   const absolute = path.join(PROJECTS_ROOT, projectId, relative);
   mkdirSync(path.dirname(absolute), { recursive: true });
   await writeFile(absolute, bytes);
@@ -1026,7 +1070,7 @@ function updateTaskInput(taskId, patch) {
 
 async function saveLocalEditMaterial(projectId, taskId, image, sourceType) {
   const id = uid();
-  const relative = path.join('local-edits', `${id}.png`);
+  const relative = path.posix.join('local-edits', `${id}.png`);
   mkdirSync(path.join(PROJECTS_ROOT, projectId, 'local-edits'), { recursive: true });
   await writeFile(path.join(PROJECTS_ROOT, projectId, relative), image.buffer);
   db.prepare(`INSERT INTO images (id, project_id, task_id, source_type, file_path, mime_type, width, height, file_size, created_at)
@@ -1129,7 +1173,7 @@ async function analyzeGalleryImage(input) {
 async function saveProjectImageToGallery(projectId, input) {
   projectOrThrow(projectId);
   const image = imageOrThrow(projectId, input.imageId);
-  const bytes = await readFile(path.join(PROJECTS_ROOT, projectId, image.file_path));
+  const bytes = await readFile(projectImagePath(image));
   const config = readModels();
   const visionModel = visionModelOrThrow(config, input.visionModelId);
   let analysis = null;
@@ -1181,6 +1225,15 @@ async function planGenerationPrompts(inputImage, prompt, count, visionModel, sig
 function startGeneration(projectId, input, { plugin = null } = {}) {
   if (restoreInProgress) throw restoringError();
   projectOrThrow(projectId);
+  const requestId = !plugin && typeof input.requestId === 'string' &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId) ? input.requestId : null;
+  if (requestId) {
+    const existing = db.prepare('SELECT id, project_id, status, user_message_id FROM generation_tasks WHERE id = ?').get(requestId);
+    if (existing) {
+      if (existing.project_id !== projectId) throw httpError(409, 'generate.requestConflict', '生成请求已用于其他项目');
+      return { taskId: existing.id, status: existing.status, userMessageId: existing.user_message_id };
+    }
+  }
   validateParentVersion(projectId, input.parentVersionId);
   ensureProjectDirs(projectId);
   const config = readModels();
@@ -1190,28 +1243,35 @@ function startGeneration(projectId, input, { plugin = null } = {}) {
   if (model.type === 'vision') throw httpError(400, 'model.visionNotForImage', '视觉识别模型不能用于图片生成，请在工作台选择图片生成模型');
   const prompt = String(input.prompt || '').trim();
   const requestedInputImageId = String(input.inputImageId || '').trim();
-  let inputImage = requestedInputImageId ? imageOrThrow(projectId, requestedInputImageId) : null;
+  const textOnly = !plugin && input.operation === 'text_to_image';
+  let inputImage = requestedInputImageId && !textOnly ? imageOrThrow(projectId, requestedInputImageId) : null;
   if (!prompt && !inputImage) throw httpError(400, 'generate.requireInput', '请输入创作描述或选择输入图片');
   const providerCapability = inputImage ? 'edit_prompt' : 'text_to_image';
   const operation = !input.operation || input.operation === 'auto' ? providerCapability : input.operation;
   const operationCapability = operation === 'image_to_image' ? 'edit_prompt' : operation;
   const supported = plugin ? pluginSupportsModel(plugin.definition, model)
     : model.capabilities.includes(operationCapability) && model.capabilities.includes(providerCapability);
+  if (!plugin && ['image_to_image', 'edit_prompt'].includes(input.operation) && !inputImage && model.capabilities.includes('edit_prompt')) {
+    throw httpError(400, 'image.required', '请先选择一张图片');
+  }
   if (!supported) throw httpError(400, 'model.unsupportedOperation', '当前模型不支持这个操作');
   // An uploaded source picture being edited for the first time gets an
   // initial version so the original image is kept in the version history.
-  if (inputImage) inputImage = ensureUploadVersion(projectId, inputImage);
   const params = normalizeGenerationParams(model, input.params);
   // Only the general /generate route opts into automatic multi-image intent
   // planning. Specialized edit operations keep their existing batch meaning.
   const autoPromptMode = Boolean(input.autoPromptMode) && params.count > 1 && Boolean(prompt);
   const promptVisionModel = autoPromptMode ? visionModelOrThrow(config, input.visionModelId) : null;
+  if (inputImage) inputImage = ensureUploadVersion(projectId, inputImage);
+  const stylePrompt = !inputImage ? String(input.stylePrompt ??
+    parseJson(db.prepare('SELECT draft_json FROM projects WHERE id = ?').get(projectId)?.draft_json)?.stylePrompt ?? '').trim() : '';
   const userMessageId = uid();
-  const taskId = uid();
+  const taskId = requestId || uid();
   const createdAt = now();
   db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)').run(userMessageId, projectId, 'user', 'prompt', JSON.stringify({ prompt, operation, inputImageId: inputImage?.id || null, params, modelName: model.name, promptMode: autoPromptMode ? 'auto' : undefined }), createdAt);
   const taskInput = {
     inputImageId: inputImage?.id || null,
+    parentVersionId: textOnly ? null : input.parentVersionId || inputImage?.version_id || null,
     ...(plugin ? { ...plugin.definition.taskInput(plugin.state), plugin: pluginSnapshot(plugin.definition) } : {}),
     ...(!plugin && autoPromptMode ? { stage: 'planning', promptMode: 'auto', visionModelId: promptVisionModel.id } : {}),
   };
@@ -1223,12 +1283,46 @@ function startGeneration(projectId, input, { plugin = null } = {}) {
   // Batches fan out under a concurrency cap and may absorb rate-limit backoff,
   // so the total budget grows with the requested image count.
   const timer = setTimeout(() => controller.abort(new Error('timeout')), plugin ? plugin.definition.timeoutMs : 120000 + (params.count - 1) * 30000 + (autoPromptMode ? 60000 : 0));
-  trackTask(taskId, controller, timer, () => runGenerationTask(projectId, taskId, { model, prompt, operation, params, inputImage, parentVersionId: input.parentVersionId || null, controller, plugin, autoPromptMode, promptVisionModel }));
+  trackTask(taskId, controller, timer, () => runGenerationTask(projectId, taskId, { model, prompt, operation, params, inputImage, parentVersionId: taskInput.parentVersionId, controller, plugin, autoPromptMode, promptVisionModel, stylePrompt }));
   return { taskId, status: 'generating', userMessageId };
 }
 
+async function verifiedImageOutput(output) {
+  try {
+    const image = sharp(output.bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
+    const { format, width, height } = await image.metadata();
+    if (!['png', 'jpeg', 'webp'].includes(format) || !width || !height) throw new Error('Invalid image');
+    await image.stats();
+    return { ...output, mimeType: 'image/' + format, width, height };
+  } catch {
+    throw httpError(502, 'image.invalidOutput', '模型返回的图片损坏或格式不受支持');
+  }
+}
+
+async function preparePluginGeneration(definition, host, source, state, model, params) {
+  const prepared = await preparePlugin(definition, host, source, state);
+  if (!definition.preserveCanvas) return { prepared, image: prepared.image, params, editCanvas: null };
+  const bytes = await providerInputBytes(prepared.image);
+  const editCanvas = await prepareEditCanvas(prepared.image, bytes, imageOptions(model).sizes, isSenseNovaImageModel(model));
+  prepared.prompt += '\n画布约束：保持图1原有画幅、四条边界与主体布局，不添加边框，不扩图，不裁切；只输出编辑后的图1。';
+  host.updateTask({ effectivePrompt: prepared.prompt });
+  return {
+    prepared, image: { ...editCanvas.image, editCanvasSource: editCanvas.source },
+    params: { ...params, size: editCanvas.size }, editCanvas,
+  };
+}
+
+async function finishPluginOutput(definition, host, prepared, editCanvas, output) {
+  if (editCanvas) {
+    host.updateTask({ stage: 'validating' });
+    output = await restoreEditCanvas(editCanvas, output);
+  }
+  return processPluginOutput(definition, host, prepared, output);
+}
+
 async function runGenerationTask(projectId, taskId, context) {
-  const { model, prompt, operation, params, inputImage, parentVersionId, controller } = context;
+  const { model, prompt, operation, params, inputImage, controller } = context;
+  const stagedOutputs = [];
   try {
     const { width, height } = parseSize(params.size);
     // The project-level style prompt only steers pure text-to-image creation;
@@ -1236,16 +1330,19 @@ async function runGenerationTask(projectId, taskId, context) {
     let effectivePrompt = prompt;
     let providerImage = inputImage;
     let preparedPlugin = null;
+    let providerParams = params;
+    let editCanvas = null;
     const pluginHost = context.plugin?.host.forTask(taskId, controller.signal);
     if (context.plugin) {
-      preparedPlugin = await preparePlugin(context.plugin.definition, pluginHost, inputImage, context.plugin.state);
+      const plan = await preparePluginGeneration(context.plugin.definition, pluginHost, inputImage, context.plugin.state, model, params);
+      preparedPlugin = plan.prepared;
       effectivePrompt = preparedPlugin.prompt;
-      providerImage = preparedPlugin.image;
+      providerImage = plan.image;
+      providerParams = plan.params;
+      editCanvas = plan.editCanvas;
     }
-    if (!inputImage) {
-      const stylePrompt = String(parseJson(db.prepare('SELECT draft_json FROM projects WHERE id = ?').get(projectId)?.draft_json)?.stylePrompt || '').trim();
-      if (stylePrompt) effectivePrompt = prompt ? `${prompt}，${stylePrompt}` : stylePrompt;
-    }
+    const { stylePrompt } = context;
+    if (stylePrompt) effectivePrompt = prompt ? prompt + '，' + stylePrompt : stylePrompt;
     // Split only when the vision model finds an explicit per-image variation
     // request; otherwise retain the normal same-prompt candidate behaviour.
     let batchPrompts = [effectivePrompt];
@@ -1255,63 +1352,78 @@ async function runGenerationTask(projectId, taskId, context) {
       const decision = await planGenerationPrompts(context.inputImage, prompt, requestedImageCount(params), context.promptVisionModel, controller.signal, { projectId, taskId, operationType: operation, phase: '多图意图判断与提示词拆分' });
       promptMode = decision.mode;
       if (decision.mode === 'different') {
-        const stylePrompt = !inputImage ? String(parseJson(db.prepare('SELECT draft_json FROM projects WHERE id = ?').get(projectId)?.draft_json)?.stylePrompt || '').trim() : '';
         batchPrompts = decision.prompts.map((item) => stylePrompt ? `${item}，${stylePrompt}` : item);
       }
       updateTaskInput(taskId, { promptMode, prompts: promptMode === 'different' ? batchPrompts : null, stage: 'generating' });
       controller.signal.throwIfAborted();
     }
     let generated;
-    let generationErrors = [];
+    let failedCount = 0;
     // The offline demo model renders placeholder art pixel by pixel, so cap its
     // canvas at a comfortable size while preserving the requested aspect ratio;
     // real providers return true 2K output. The recorded dimensions below use
     // `width`/`height` from the actual bytes for the demo path.
-    let outputWidth = width;
-    let outputHeight = height;
     if (model.provider === 'mock') {
       const count = requestedImageCount(params);
-      const scale = Math.min(1, 1024 / Math.max(width, height));
-      outputWidth = Math.round(width * scale);
-      outputHeight = Math.round(height * scale);
+      const canvas = editCanvas?.canvas || { width, height };
+      const scale = Math.min(1, 1024 / Math.max(canvas.width, canvas.height));
+      const outputWidth = Math.max(1, Math.round(canvas.width * scale));
+      const outputHeight = Math.max(1, Math.round(canvas.height * scale));
       await new Promise((resolve) => setTimeout(resolve, 650));
       generated = Array.from({ length: count }, (_, index) => ({ bytes: makeDemoPng(batchPrompts[index] || effectivePrompt || '基于图片继续创作', outputWidth, outputHeight, index), mimeType: 'image/png', width: outputWidth, height: outputHeight, promptIndex: context.autoPromptMode && promptMode === 'different' ? index : 0 }));
     } else {
       if (!hasModelCredentials(model)) throw new Error('模型尚未配置 API Key');
-      const providerResult = await callImageProviderBatch(model, batchPrompts, params, providerImage, controller.signal, { projectId, taskId, operationType: operation, phase: context.plugin?.definition.generationPhase || '图片生成', modelType: 'image' });
+      const providerResult = await callImageProviderBatch(model, batchPrompts, providerParams, providerImage, controller.signal, { projectId, taskId, operationType: operation, phase: context.plugin?.definition.generationPhase || '图片生成', modelType: 'image' });
       generated = providerResult.outputs;
-      generationErrors = providerResult.failedCount ? providerResult.errors.slice(-providerResult.failedCount) : [];
+      failedCount = providerResult.failedCount;
     }
 
     controller.signal.throwIfAborted();
     if (context.plugin) {
       const processed = [];
-      for (const output of generated) processed.push(await processPluginOutput(context.plugin.definition, pluginHost, preparedPlugin, output));
+      let canvasError;
+      for (const output of generated) {
+        try {
+          processed.push(await finishPluginOutput(context.plugin.definition, pluginHost, preparedPlugin, editCanvas, output));
+        } catch (error) {
+          if (error.code !== 'image.changedEditCanvas') throw error;
+          canvasError = error;
+          failedCount++;
+        }
+      }
+      if (!processed.length && canvasError) throw canvasError;
       generated = processed;
     }
 
     // Finish file I/O and honor cancellation before publishing any successful
     // version. The following SQLite transaction has no await/interleaving.
+    const validated = await Promise.allSettled(generated.map(verifiedImageOutput));
+    const invalid = validated.filter(result => result.status === 'rejected');
+    failedCount += invalid.length;
+    generated = validated.filter(result => result.status === 'fulfilled').map(result => result.value);
+    if (!generated.length) throw invalid[0]?.reason || new Error('模型没有返回图片');
+    controller.signal.throwIfAborted();
     const savedOutputs = [];
     for (const output of generated) {
       const imageId = uid();
       const extension = output.mimeType.includes('jpeg') ? 'jpg' : output.mimeType.includes('webp') ? 'webp' : 'png';
-      const relative = path.join('generated', `${imageId}.${extension}`);
+      const relative = path.posix.join('generated', `${imageId}.${extension}`);
       const absolute = path.join(PROJECTS_ROOT, projectId, relative);
+      stagedOutputs.push(absolute);
       await writeFile(absolute, output.bytes);
-      const dimensions = readImageDimensions(output.bytes, output.mimeType) || { width, height };
-      savedOutputs.push({ imageId, relative, output: { ...output, width: output.width || dimensions.width, height: output.height || dimensions.height } });
+      savedOutputs.push({ imageId, relative, output });
       controller.signal.throwIfAborted();
     }
     const versionId = uid();
     const versionNumber = Number(db.prepare('SELECT COALESCE(MAX(version_number), 0) + 1 AS next FROM image_versions WHERE project_id = ?').get(projectId).next);
     const parentVersionId = context.parentVersionId || inputImage?.version_id || null;
+    validateParentVersion(projectId, parentVersionId);
     const outputIds = savedOutputs.map((item) => item.imageId);
     const outputPrompts = promptMode === 'different'
       ? savedOutputs.map((item) => batchPrompts[item.output.promptIndex] || effectivePrompt)
       : null;
-    const status = generationErrors.length ? 'partial' : 'success';
-    const completionMessage = generationErrors.length ? `已生成 ${outputIds.length} 张图片，${generationErrors.length} 张失败。` : null;
+    const status = failedCount ? 'partial' : 'success';
+    const completionMessage = failedCount ? `已生成 ${outputIds.length} 张图片，${failedCount} 张失败。` : null;
     const finishedAt = now();
     db.exec('BEGIN');
     try {
@@ -1351,6 +1463,7 @@ async function runGenerationTask(projectId, taskId, context) {
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   } catch (error) {
+    await Promise.allSettled(stagedOutputs.map(file => rm(file, { force: true })));
     const finishedAt = now();
     const canceled = canceledTasks.has(taskId) || (error.name === 'AbortError' && !controller.signal.reason?.message?.includes('timeout'));
     const friendly = canceled
@@ -1551,6 +1664,7 @@ async function runBatchEditTask(projectId, taskId, context) {
       item.startedAt = new Date(startedAt).toISOString();
       db.prepare('UPDATE generation_tasks SET input_json = ? WHERE id = ?').run(JSON.stringify(taskInput()), taskId);
       const prompt = validated.prompts ? validated.prompts[index] : batchItemPrompt(validated.template, validated.variableNames, item.values, index, items.length);
+      let outputFile;
       try {
         let output;
         if (model.provider === 'mock') {
@@ -1564,24 +1678,24 @@ async function runBatchEditTask(projectId, taskId, context) {
           [output] = await callImageWithRetry(model, prompt, { ...params, count: 1 }, source, controller.signal, { projectId, taskId, operationType: 'batch_edit', phase: `批量改图 ${index + 1}/${items.length}`, modelType: 'image' });
         }
         controller.signal.throwIfAborted();
-        const dimensions = readImageDimensions(output.bytes, output.mimeType) || parseSize(params.size);
+        output = await verifiedImageOutput(output);
         const imageId = uid();
         const extension = output.mimeType.includes('jpeg') ? 'jpg' : output.mimeType.includes('webp') ? 'webp' : 'png';
-        const relative = path.join('generated', `${imageId}.${extension}`);
-        await writeFile(path.join(PROJECTS_ROOT, projectId, relative), output.bytes);
+        const relative = path.posix.join('generated', `${imageId}.${extension}`);
+        outputFile = path.join(PROJECTS_ROOT, projectId, relative);
+        await writeFile(outputFile, output.bytes);
         controller.signal.throwIfAborted();
         item.status = 'success';
         item.imageId = imageId;
         item.prompt = prompt;
         item.durationMs = Math.max(1, Date.now() - startedAt);
         item.finishedAt = now();
-        successful.push({ imageId, prompt });
-        const firstOutput = successful.length === 1;
+        const firstOutput = successful.length === 0;
         db.exec('BEGIN');
         try {
           db.prepare(`INSERT INTO images (id, project_id, version_id, task_id, source_type, file_path, mime_type, width, height, file_size, created_at)
             VALUES (?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)`)
-            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width || dimensions.width, output.height || dimensions.height, output.bytes.length, item.finishedAt);
+            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width, output.height, output.bytes.length, item.finishedAt);
           if (firstOutput) db.prepare('UPDATE image_versions SET selected_image_id = ? WHERE id = ?').run(imageId, versionId);
           db.prepare('UPDATE generation_tasks SET input_json = ? WHERE id = ?').run(JSON.stringify(taskInput()), taskId);
           if (firstOutput) {
@@ -1592,7 +1706,12 @@ async function runBatchEditTask(projectId, taskId, context) {
           }
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
+        successful.push({ imageId, prompt });
       } catch (error) {
+        if (outputFile) await rm(outputFile, { force: true }).catch(() => {});
+        delete item.imageId;
+        delete item.prompt;
+        item.status = 'generating';
         if (controller.signal.aborted || error.name === 'AbortError') throw error;
         item.status = 'failed';
         item.error = friendlyModelMessage(error.message).text;
@@ -1720,6 +1839,7 @@ async function runBatchGenerateTask(projectId, taskId, context) {
       // 统一风格追加到每条最终提示词，保证整批画风统一。
       const basePrompt = validated.prompts ? validated.prompts[item.index] : applyBatchVariables(validated.template, item.values);
       const prompt = stylePrompt ? `${basePrompt}，${stylePrompt}` : basePrompt;
+      let outputFile;
       try {
         let output;
         if (model.provider === 'mock') {
@@ -1733,24 +1853,24 @@ async function runBatchGenerateTask(projectId, taskId, context) {
           [output] = await callImageWithRetry(model, prompt, { ...params, count: 1 }, null, controller.signal, { projectId, taskId, operationType: 'batch_generate', phase: `批量文生图 ${item.index + 1}/${validated.quantity}`, modelType: 'image' });
         }
         controller.signal.throwIfAborted();
-        const dimensions = readImageDimensions(output.bytes, output.mimeType) || parseSize(params.size);
+        output = await verifiedImageOutput(output);
         const imageId = uid();
         const extension = output.mimeType.includes('jpeg') ? 'jpg' : output.mimeType.includes('webp') ? 'webp' : 'png';
-        const relative = path.join('generated', `${imageId}.${extension}`);
-        await writeFile(path.join(PROJECTS_ROOT, projectId, relative), output.bytes);
+        const relative = path.posix.join('generated', `${imageId}.${extension}`);
+        outputFile = path.join(PROJECTS_ROOT, projectId, relative);
+        await writeFile(outputFile, output.bytes);
         controller.signal.throwIfAborted();
         item.status = 'success';
         item.imageId = imageId;
         item.prompt = prompt;
         item.durationMs = Math.max(1, Date.now() - startedAt);
         item.finishedAt = now();
-        successful.push({ imageId, prompt });
-        const firstOutput = successful.length === 1;
+        const firstOutput = successful.length === 0;
         db.exec('BEGIN');
         try {
           db.prepare(`INSERT INTO images (id, project_id, version_id, task_id, source_type, file_path, mime_type, width, height, file_size, created_at)
             VALUES (?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)`)
-            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width || dimensions.width, output.height || dimensions.height, output.bytes.length, item.finishedAt);
+            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width, output.height, output.bytes.length, item.finishedAt);
           if (firstOutput) db.prepare('UPDATE image_versions SET selected_image_id = ? WHERE id = ?').run(imageId, versionId);
           db.prepare('UPDATE generation_tasks SET input_json = ? WHERE id = ?').run(JSON.stringify(taskInput()), taskId);
           if (firstOutput) {
@@ -1761,7 +1881,12 @@ async function runBatchGenerateTask(projectId, taskId, context) {
           }
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
+        successful.push({ imageId, prompt });
       } catch (error) {
+        if (outputFile) await rm(outputFile, { force: true }).catch(() => {});
+        delete item.imageId;
+        delete item.prompt;
+        item.status = 'generating';
         if (controller.signal.aborted || error.name === 'AbortError') throw error;
         item.status = 'failed';
         item.error = friendlyModelMessage(error.message).text;
@@ -1901,39 +2026,41 @@ async function runLocalEditBatchTask(projectId, taskId, context) {
       item.status = 'generating';
       item.startedAt = new Date(startedAt).toISOString();
       db.prepare('UPDATE generation_tasks SET input_json = ? WHERE id = ?').run(JSON.stringify(taskInput()), taskId);
+      let outputFile;
       try {
-        const prepared = await preparePlugin(plugin, host, source, { rect, instruction: instructions[index], reference, visionModel: host.visionModelOrThrow(host.readModels(), visionModel.id) });
+        const state = { rect, instruction: instructions[index], reference, visionModel: host.visionModelOrThrow(host.readModels(), visionModel.id) };
+        const { prepared, image, params: providerParams, editCanvas } = await preparePluginGeneration(plugin, host, source, state, model, params);
         let output;
         if (model.provider === 'mock') {
-          const { width, height } = parseSize(params.size);
+          const { width, height } = editCanvas?.canvas || parseSize(providerParams.size);
           const scale = Math.min(1, 1024 / Math.max(width, height));
           const outputWidth = Math.round(width * scale);
           const outputHeight = Math.round(height * scale);
           await abortableDelay(300, controller.signal);
           output = { bytes: makeDemoPng(prepared.prompt, outputWidth, outputHeight, index), mimeType: 'image/png', width: outputWidth, height: outputHeight };
         } else {
-          [output] = await callImageWithRetry(model, prepared.prompt, { ...params, count: 1 }, prepared.image, controller.signal, { projectId, taskId, operationType: 'local_edit', phase: `批量局部生成 ${index + 1}/${items.length}`, modelType: 'image' });
+          [output] = await callImageWithRetry(model, prepared.prompt, { ...providerParams, count: 1 }, image, controller.signal, { projectId, taskId, operationType: 'local_edit', phase: `批量局部生成 ${index + 1}/${items.length}`, modelType: 'image' });
         }
         controller.signal.throwIfAborted();
-        output = await processPluginOutput(plugin, host, prepared, output);
-        const dimensions = readImageDimensions(output.bytes, output.mimeType) || parseSize(params.size);
+        output = await finishPluginOutput(plugin, host, prepared, editCanvas, output);
+        output = await verifiedImageOutput(output);
         const imageId = uid();
         const extension = output.mimeType.includes('jpeg') ? 'jpg' : output.mimeType.includes('webp') ? 'webp' : 'png';
-        const relative = path.join('generated', `${imageId}.${extension}`);
-        await writeFile(path.join(PROJECTS_ROOT, projectId, relative), output.bytes);
+        const relative = path.posix.join('generated', `${imageId}.${extension}`);
+        outputFile = path.join(PROJECTS_ROOT, projectId, relative);
+        await writeFile(outputFile, output.bytes);
         controller.signal.throwIfAborted();
         item.status = 'success';
         item.imageId = imageId;
         item.prompt = prepared.prompt;
         item.durationMs = Math.max(1, Date.now() - startedAt);
         item.finishedAt = now();
-        successful.push({ imageId, prompt: prepared.prompt });
-        const firstOutput = successful.length === 1;
+        const firstOutput = successful.length === 0;
         db.exec('BEGIN');
         try {
           db.prepare(`INSERT INTO images (id, project_id, version_id, task_id, source_type, file_path, mime_type, width, height, file_size, created_at)
             VALUES (?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)`)
-            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width || dimensions.width, output.height || dimensions.height, output.bytes.length, item.finishedAt);
+            .run(imageId, projectId, versionId, taskId, relative, output.mimeType, output.width, output.height, output.bytes.length, item.finishedAt);
           if (firstOutput) db.prepare('UPDATE image_versions SET selected_image_id = ? WHERE id = ?').run(imageId, versionId);
           for (const input of prepared.inputs || []) {
             imageOrThrow(projectId, input.imageId);
@@ -1948,7 +2075,12 @@ async function runLocalEditBatchTask(projectId, taskId, context) {
           }
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
+        successful.push({ imageId, prompt: prepared.prompt });
       } catch (error) {
+        if (outputFile) await rm(outputFile, { force: true }).catch(() => {});
+        delete item.imageId;
+        delete item.prompt;
+        item.status = 'generating';
         if (controller.signal.aborted || error.name === 'AbortError') throw error;
         item.status = 'failed';
         item.error = friendlyModelMessage(error.message).text;
@@ -2017,23 +2149,41 @@ function deleteVersion(projectId, versionId, force) {
   projectOrThrow(projectId);
   const version = db.prepare('SELECT * FROM image_versions WHERE id = ? AND project_id = ? AND deleted_at IS NULL').get(versionId, projectId);
   if (!version) throw httpError(404, 'version.notFound', '版本不存在');
+  const inUse = db.prepare(`
+    SELECT 1 FROM generation_tasks t WHERE t.project_id = ? AND t.status = 'generating' AND (
+      json_extract(t.input_json, '$.parentVersionId') = ? OR
+      json_extract(t.input_json, '$.inputImageId') IN (SELECT id FROM images WHERE version_id = ?) OR
+      json_extract(t.input_json, '$.fusion.referenceImageId') IN (SELECT id FROM images WHERE version_id = ?) OR
+      EXISTS (SELECT 1 FROM json_each(t.input_json, '$.recipe.referenceImageIds') AS ref
+        JOIN images i ON i.id = ref.value WHERE i.version_id = ?)
+    ) LIMIT 1
+  `).get(projectId, versionId, versionId, versionId, versionId);
+  if (inUse) throw httpError(409, 'version.inUse', '该版本仍被运行中的任务使用，请等待任务结束或取消任务');
   if (version.status === 'generating') throw httpError(409, 'version.generating', '该版本仍在生成中，请先取消任务或等待完成');
   const children = db.prepare('SELECT COUNT(*) AS count FROM image_versions WHERE parent_version_id = ? AND deleted_at IS NULL').get(versionId).count;
   if (children > 0 && !force) {
     throw Object.assign(httpError(409, 'version.referenced', `该版本被 ${children} 个后续版本引用，删除会产生孤立分支。请先确认，或连同引用一起处理。`, { count: children }), { affectedChildren: children });
   }
-  db.prepare("UPDATE image_versions SET deleted_at = ?, status = 'deleted' WHERE id = ?").run(now(), versionId);
-  // dangling child references are re-pointed at the deleted node's parent so
-  // the branch history stays connected instead of silently orphaned.
-  db.prepare('UPDATE image_versions SET parent_version_id = ? WHERE parent_version_id = ? AND deleted_at IS NULL')
-    .run(version.parent_version_id, versionId);
-  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
-  const coverWasDeleted = Boolean(db.prepare('SELECT 1 FROM images WHERE id = ? AND version_id = ?').get(project.cover_image_id, versionId));
-  if (project.current_version_id === versionId || coverWasDeleted) {
-    const latest = db.prepare("SELECT * FROM image_versions WHERE project_id = ? AND deleted_at IS NULL ORDER BY version_number DESC LIMIT 1").get(projectId);
-    db.prepare('UPDATE projects SET current_version_id = ?, current_image_id = ?, cover_image_id = ?, updated_at = ? WHERE id = ?')
-      .run(project.current_version_id === versionId ? latest?.id || null : project.current_version_id, project.current_version_id === versionId ? latest?.selected_image_id || null : project.current_image_id, latest?.selected_image_id || null, now(), projectId);
-  }
+  const project = projectOrThrow(projectId);
+  db.exec('BEGIN');
+  try {
+    db.prepare("UPDATE image_versions SET deleted_at = ?, status = 'deleted' WHERE id = ?").run(now(), versionId);
+    db.prepare('UPDATE image_versions SET parent_version_id = ? WHERE parent_version_id = ? AND deleted_at IS NULL')
+      .run(version.parent_version_id, versionId);
+    const fallback = db.prepare(`
+      SELECT i.* FROM image_versions v JOIN images i ON i.id = v.selected_image_id
+      WHERE v.project_id = ? AND v.deleted_at IS NULL ORDER BY v.version_number DESC LIMIT 1
+    `).get(projectId) || db.prepare(`
+      SELECT * FROM images WHERE project_id = ? AND version_id IS NULL AND source_type = 'upload'
+      ORDER BY created_at DESC LIMIT 1
+    `).get(projectId);
+    const current = visibleProjectImage(projectId, project.current_image_id) || fallback;
+    const cover = visibleProjectImage(projectId, project.cover_image_id) || fallback;
+    const draft = cleanDraftImages(projectId, parseJson(project.draft_json, {}));
+    db.prepare('UPDATE projects SET current_version_id = ?, current_image_id = ?, cover_image_id = ?, draft_json = ?, updated_at = ? WHERE id = ?')
+      .run(current?.version_id ?? null, current?.id ?? null, cover?.id ?? null, JSON.stringify(draft), now(), projectId);
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
   return bundle(projectId);
 }
 
@@ -2046,7 +2196,7 @@ async function exportVersionImagesZip(projectId, versionId) {
   const projectRoot = path.resolve(PROJECTS_ROOT, projectId);
   const entries = [];
   for (const [index, image] of images.entries()) {
-    const absolute = path.resolve(projectRoot, image.file_path);
+    const absolute = projectImagePath(image);
     if (!absolute.startsWith(projectRoot + path.sep) || !existsSync(absolute)) continue;
     const extension = image.mime_type === 'image/jpeg' ? 'jpg' : image.mime_type === 'image/webp' ? 'webp' : 'png';
     entries.push({ name: `V${version.version_number}-${String(index + 1).padStart(2, '0')}.${extension}`, data: await readFile(absolute) });
@@ -2090,6 +2240,7 @@ function remapTaskInputJson(value, maps) {
     Object.entries(next.recipe.referenceImageIds).map(([key, id]) => [key, maps.images.get(id) || id])) };
   if (next.inputImageId) next.inputImageId = maps.images.get(next.inputImageId) || next.inputImageId;
   if (next.versionId) next.versionId = maps.versions.get(next.versionId) || next.versionId;
+  if (next.parentVersionId) next.parentVersionId = maps.versions.get(next.parentVersionId) || null;
   if (next.fusion?.referenceImageId) next.fusion = { ...next.fusion, referenceImageId: maps.images.get(next.fusion.referenceImageId) || next.fusion.referenceImageId };
   if (next.batch && Array.isArray(next.batch.items)) {
     next.batch = {
@@ -2190,20 +2341,7 @@ async function duplicateProject(sourceId, nameSuffix = ' 副本') {
 
 // ---- Export / import / backup ----------------------------------------------
 
-async function collectFiles(rootDir, prefix) {
-  const out = [];
-  let items = [];
-  try { items = await readdir(rootDir, { withFileTypes: true }); } catch { return out; }
-  for (const item of items) {
-    const absolute = path.join(rootDir, item.name);
-    const relative = prefix ? `${prefix}/${item.name}` : item.name;
-    if (item.isDirectory()) out.push(...await collectFiles(absolute, relative));
-    else out.push({ name: relative, absolute });
-  }
-  return out;
-}
-
-async function exportProjectZip(projectId, includeImages) {
+function projectArchiveEntries(projectId, includeImages) {
   const source = projectOrThrow(projectId);
   const rows = {
     images: db.prepare('SELECT * FROM images WHERE project_id = ?').all(projectId),
@@ -2215,23 +2353,24 @@ async function exportProjectZip(projectId, includeImages) {
     modelLogs: db.prepare('SELECT * FROM model_execution_logs WHERE project_id = ?').all(projectId),
   };
   const meta = { format: 'pixelflow-project', version: 2, exportedAt: now(), project: source, ...rows };
-  const entries = [{ name: 'project.json', data: Buffer.from(JSON.stringify(meta, null, 2), 'utf8') }];
+  const manifest = Buffer.from(JSON.stringify(meta, null, 2), 'utf8');
+  if (manifest.length > 256 * 1024 * 1024) throw httpError(413, 'request.tooLarge', '项目清单超过大小限制');
+  const entries = [{ name: 'project.json', data: manifest }];
   if (includeImages) {
     for (const image of rows.images) {
-      const absolute = path.join(PROJECTS_ROOT, projectId, image.file_path);
+      const absolute = projectImagePath(image);
       if (!existsSync(absolute)) continue;
-      entries.push({ name: `files/${image.file_path.replaceAll('\\', '/')}`, data: await readFile(absolute) });
+      entries.push({ name: `files/${image.file_path.replaceAll('\\', '/')}`, absolute });
     }
   }
-  return createZip(entries);
+  return entries;
 }
 
-async function importProjectZip(buffer) {
-  const entries = readZip(buffer);
-  const metaEntry = entries.get('project.json');
+async function importProjectZip(entries) {
+  const metaEntry = await entries.text('project.json', 256 * 1024 * 1024);
   if (!metaEntry) throw httpError(400, 'import.missingManifest', '压缩包缺少 project.json，不是有效的项目导出文件');
   let meta;
-  try { meta = JSON.parse(metaEntry.toString('utf8')); }
+  try { meta = JSON.parse(metaEntry); }
   catch { throw invalidArchive('项目导出文件的 project.json 无法解析'); }
   if (!meta || typeof meta !== 'object' || !meta.project || typeof meta.project !== 'object') throw invalidArchive('项目导出文件缺少有效项目数据');
   for (const name of entries.keys()) {
@@ -2251,11 +2390,11 @@ async function importProjectZip(buffer) {
   try {
     for (const image of imageRows) {
       const relative = safeArchiveRelative(image?.file_path, '项目图片路径');
-      const entry = entries.get(`files/${relative}`);
-      if (!entry) { missingFiles.add(image.id); continue; }
+      const entry = 'files/' + relative;
+      if (!entries.has(entry)) { missingFiles.add(image.id); continue; }
       const absolute = archivePathWithin(stageRoot, relative, '项目图片路径');
       mkdirSync(path.dirname(absolute), { recursive: true });
-      await writeFile(absolute, entry);
+      await entries.extract(entry, absolute);
     }
     for (const folder of ['uploads', 'generated', 'thumbnails', 'temp', 'extracts']) mkdirSync(path.join(stageRoot, folder), { recursive: true });
     await renameWithRetry(stageRoot, targetRoot);
@@ -2330,128 +2469,18 @@ async function importProjectZip(buffer) {
   return bundle(newId);
 }
 
-async function buildBackupZip() {
-  // Fold the WAL back into the main file so the copy is self-contained.
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  const entries = [{ name: 'pixelflow-backup.json', data: Buffer.from(JSON.stringify({ format: 'pixelflow-backup', version: 1, exportedAt: now() }, null, 2), 'utf8') }];
-  if (existsSync(path.join(DATA_ROOT, 'app.db'))) entries.push({ name: 'data/app.db', data: await readFile(path.join(DATA_ROOT, 'app.db')) });
-  if (existsSync(MODELS_CONFIG_PATH)) entries.push({ name: 'config/models.json', data: await readFile(MODELS_CONFIG_PATH) });
-  for (const file of await collectFiles(PROJECTS_ROOT, 'data/projects')) {
-    entries.push({ name: file.name, data: await readFile(file.absolute) });
-  }
-  for (const file of await collectFiles(GALLERY_ROOT, 'data/gallery')) {
-    entries.push({ name: file.name, data: await readFile(file.absolute) });
-  }
-  return createZip(entries);
-}
-
-async function restoreBackup(buffer) {
-  const entries = readZip(buffer);
-  if (!entries.get('data/app.db')) throw httpError(400, 'restore.missingDb', '备份包缺少 data/app.db，不是有效的完整备份');
-  const marker = entries.get('pixelflow-backup.json');
-  if (marker) {
-    let manifest;
-    try { manifest = JSON.parse(marker.toString('utf8')); }
-    catch { throw invalidArchive('备份清单无法解析'); }
-    if (manifest?.format !== 'pixelflow-backup') throw invalidArchive('备份清单格式无效');
-  }
-  const stamp = now().replace(/[:.]/g, '-');
-  const staging = path.join(DATA_ROOT, `.restore-${uid()}`);
-  const stagedData = path.join(staging, 'data');
-  const stagedProjects = path.join(stagedData, 'projects');
-  const stagedGallery = path.join(stagedData, 'gallery');
-  const stagedConfig = path.join(staging, 'config');
-  const stagedDb = path.join(stagedData, 'app.db');
-  mkdirSync(stagedProjects, { recursive: true });
-  mkdirSync(stagedGallery, { recursive: true });
+async function restoreBackup(entries, staging) {
+  const prepared = await stageBackup(entries, staging);
+  if (restoreInProgress) throw restoringError();
+  restoreInProgress = true;
   try {
-    for (const [name, data] of entries) {
-      if (name === 'pixelflow-backup.json') continue;
-      if (name === 'data/app.db') {
-        await writeFile(stagedDb, data);
-        continue;
-      }
-      const root = name.startsWith('data/projects/') ? stagedProjects
-        : name.startsWith('data/gallery/') ? stagedGallery
-          : name.startsWith('config/') ? stagedConfig : null;
-      if (!root) throw invalidArchive('备份包含未知条目');
-      const prefix = name.startsWith('data/projects/') ? 'data/projects/'
-        : name.startsWith('data/gallery/') ? 'data/gallery/' : 'config/';
-      const relative = safeArchiveRelative(name.slice(prefix.length), '备份文件路径');
-      const absolute = archivePathWithin(root, relative, '备份文件路径');
-      mkdirSync(path.dirname(absolute), { recursive: true });
-      await writeFile(absolute, data);
-    }
-    const validator = new DatabaseSync(stagedDb, { readOnly: true });
-    try {
-      const integrity = validator.prepare('PRAGMA integrity_check').get()?.integrity_check;
-      if (integrity !== 'ok') throw invalidArchive('备份数据库完整性校验失败');
-      const found = new Set(validator.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
-      for (const [table, requiredColumns] of Object.entries({ ...BACKUP_REQUIRED_SCHEMA, ...BACKUP_OPTIONAL_SCHEMA })) {
-        const optional = Object.hasOwn(BACKUP_OPTIONAL_SCHEMA, table);
-        if (!found.has(table) && optional) continue;
-        if (!found.has(table)) throw invalidArchive(`备份数据库缺少必要数据表：${table}`);
-        const columns = new Set(validator.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
-        const missing = requiredColumns.filter((column) => !columns.has(column));
-        if (missing.length) throw invalidArchive(`备份数据库表 ${table} 缺少必要字段：${missing.join('、')}`);
-      }
-      if (validator.prepare('PRAGMA foreign_key_check').all().length) throw invalidArchive('备份数据库外键关系不完整');
-    } finally { validator.close(); }
-    const stagedModels = path.join(stagedConfig, 'models.json');
-    if (existsSync(stagedModels)) JSON.parse((await readFile(stagedModels)).toString('utf8'));
+    await waitForActiveServiceRequests();
+    await stopRunningTasksForRestore();
+    return installBackup(prepared);
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    if (error.status) throw error;
-    throw invalidArchive(`备份校验失败：${error.message || '文件损坏'}`);
+    if (!error.restartRequired) restoreInProgress = false;
+    throw error;
   }
-
-  // Checkpoint before taking the rollback copy so it includes recent writes.
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  const safety = path.join(DATA_ROOT, 'backups', stamp);
-  mkdirSync(safety, { recursive: true });
-  try {
-    if (existsSync(path.join(DATA_ROOT, 'app.db'))) cpSync(path.join(DATA_ROOT, 'app.db'), path.join(safety, 'app.db'));
-    if (existsSync(PROJECTS_ROOT)) cpSync(PROJECTS_ROOT, path.join(safety, 'projects'), { recursive: true });
-    if (existsSync(GALLERY_ROOT)) cpSync(GALLERY_ROOT, path.join(safety, 'gallery'), { recursive: true });
-    if (existsSync(MODELS_CONFIG_PATH)) cpSync(MODELS_CONFIG_PATH, path.join(safety, 'models.json'));
-  } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    throw httpError(500, 'restore.safetyBackupFailed', `无法创建恢复前安全备份：${error.message}`, { message: error.message });
-  }
-
-  closeDatabase();
-  try {
-    rmSync(path.join(DATA_ROOT, 'app.db-wal'), { force: true });
-    rmSync(path.join(DATA_ROOT, 'app.db-shm'), { force: true });
-    rmSync(path.join(DATA_ROOT, 'app.db'), { force: true });
-    rmSync(PROJECTS_ROOT, { recursive: true, force: true });
-    rmSync(GALLERY_ROOT, { recursive: true, force: true });
-    rmSync(MODELS_CONFIG_PATH, { force: true });
-    cpSync(stagedDb, path.join(DATA_ROOT, 'app.db'));
-    cpSync(stagedProjects, PROJECTS_ROOT, { recursive: true });
-    cpSync(stagedGallery, GALLERY_ROOT, { recursive: true });
-    if (existsSync(path.join(stagedConfig, 'models.json'))) {
-      mkdirSync(path.dirname(MODELS_CONFIG_PATH), { recursive: true });
-      cpSync(path.join(stagedConfig, 'models.json'), MODELS_CONFIG_PATH);
-    }
-  } catch (error) {
-    // The old data stays available in the safety snapshot even if a late local
-    // filesystem failure occurs. Put it back before reporting the failure.
-    try {
-      rmSync(path.join(DATA_ROOT, 'app.db'), { force: true });
-      rmSync(PROJECTS_ROOT, { recursive: true, force: true });
-      rmSync(GALLERY_ROOT, { recursive: true, force: true });
-      rmSync(MODELS_CONFIG_PATH, { force: true });
-      if (existsSync(path.join(safety, 'app.db'))) cpSync(path.join(safety, 'app.db'), path.join(DATA_ROOT, 'app.db'));
-      if (existsSync(path.join(safety, 'projects'))) cpSync(path.join(safety, 'projects'), PROJECTS_ROOT, { recursive: true });
-      if (existsSync(path.join(safety, 'gallery'))) cpSync(path.join(safety, 'gallery'), GALLERY_ROOT, { recursive: true });
-      if (existsSync(path.join(safety, 'models.json'))) { mkdirSync(path.dirname(MODELS_CONFIG_PATH), { recursive: true }); cpSync(path.join(safety, 'models.json'), MODELS_CONFIG_PATH); }
-    } catch { /* the safety copy is retained for manual recovery */ }
-    throw Object.assign(httpError(500, 'restore.writeFailed', `恢复写入失败，已尝试回滚到安全备份：${error.message}`, { message: error.message }), { restartRequired: true });
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
-  return { safetyBackup: path.relative(DATA_ROOT, safety) };
 }
 
 // ---- Static files with on-demand thumbnails ---------------------------------
@@ -2592,28 +2621,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/projects/import' && req.method === 'POST') {
-      const input = await body(req, 512 * 1024 * 1024);
-      const encoded = String(input.data || '').replace(/^data:[^;]+;base64,/, '');
-      if (!encoded) throw httpError(400, 'import.requireData', '请提供导入文件内容');
-      return json(res, 201, await importProjectZip(Buffer.from(encoded, 'base64')));
+      return json(res, 201, await withUploadedArchive(req, importProjectZip));
     }
 
-    if (pathname === '/api/backup' && req.method === 'GET') return zipResponse(res, await buildBackupZip(), 'pixelflow-backup.zip');
+    if (pathname === '/api/backup' && req.method === 'GET') {
+      return await withArchiveTransfer(directory =>
+        streamZipResponse(res, backupArchiveEntries(directory), path.join(directory, 'backup.zip'), 'pixelflow-backup.zip'));
+    }
     if (pathname === '/api/backup/restore' && req.method === 'POST') {
-      const input = await body(req, 512 * 1024 * 1024);
-      const encoded = String(input.data || '').replace(/^data:[^;]+;base64,/, '');
-      if (!encoded) throw httpError(400, 'restore.requireData', '请提供备份文件内容');
       if (restoreInProgress) throw restoringError();
-      restoreInProgress = true;
-      let safetyBackup;
-      try {
-        await waitForActiveServiceRequests();
-        await stopRunningTasksForRestore();
-        ({ safetyBackup } = await restoreBackup(Buffer.from(encoded, 'base64')));
-      } catch (error) {
-        if (!error.restartRequired) restoreInProgress = false;
-        throw error;
-      }
+      const { safetyBackup } = await withUploadedArchive(req, async (archive, directory) =>
+        restoreBackup(archive, path.join(directory, 'staged')));
       // The on-disk database has been replaced under this process, so hand
       // over to a fresh server and exit. The response is flushed first.
       restartAfterResponse(res);
@@ -2622,14 +2640,47 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/projects/trash' && req.method === 'GET') return json(res, 200, { projects: await trashedProjects() });
+    const trashMatch = pathname.match(/^\/api\/projects\/trash\/([^/]+)$/);
+    if (trashMatch && ['POST', 'DELETE'].includes(req.method)) {
+      if (req.method === 'POST') await restoreTrashedProject(trashMatch[1]);
+      else await purgeTrashedProject(trashMatch[1]);
+      return json(res, 200, { ok: true });
+    }
+
     const projectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
     if (projectMatch && req.method === 'GET') return json(res, 200, bundle(projectMatch[1]));
     if (projectMatch && req.method === 'PATCH') {
       const projectId = projectMatch[1];
-      const current = projectOrThrow(projectId);
       const input = await body(req);
-      db.prepare('UPDATE projects SET name = ?, description = ?, default_model_id = ?, draft_json = ?, current_version_id = ?, current_image_id = ?, is_favorite = ?, updated_at = ? WHERE id = ?')
-        .run(input.name ?? current.name, input.description ?? current.description, input.defaultModelId ?? current.default_model_id, input.draft ? JSON.stringify(input.draft) : current.draft_json, input.currentVersionId ?? current.current_version_id, input.currentImageId ?? current.current_image_id, input.isFavorite === undefined ? current.is_favorite : Number(Boolean(input.isFavorite)), now(), projectId);
+      const project = projectOrThrow(projectId);
+      const fields = new Map();
+      for (const [key, column] of Object.entries({ name: 'name', description: 'description', defaultModelId: 'default_model_id' })) {
+        if (input[key] != null) fields.set(column, String(input[key]));
+      }
+      if (input.isFavorite !== undefined) fields.set('is_favorite', Number(Boolean(input.isFavorite)));
+      if (input.draft && typeof input.draft === 'object' && !Array.isArray(input.draft)) {
+        const draft = cleanDraftImages(projectId, input.draft);
+        fields.set('draft_json', JSON.stringify(draft));
+      }
+      if (Object.hasOwn(input, 'currentImageId')) {
+        const image = visibleProjectImage(projectId, input.currentImageId);
+        const currentMatches = !Object.hasOwn(input, 'expectedCurrentImageId') || input.expectedCurrentImageId === project.current_image_id;
+        if (currentMatches && (image || input.currentImageId === null)) {
+          fields.set('current_image_id', image?.id ?? null);
+          fields.set('current_version_id', image?.version_id ?? null);
+        }
+      } else if (Object.hasOwn(input, 'currentVersionId')) {
+        validateParentVersion(projectId, input.currentVersionId);
+        const version = db.prepare('SELECT id, selected_image_id FROM image_versions WHERE id = ? AND project_id = ?').get(input.currentVersionId ?? null, projectId);
+        fields.set('current_version_id', version?.id ?? null);
+        fields.set('current_image_id', version?.selected_image_id ?? null);
+      }
+      if (fields.size) {
+        fields.set('updated_at', now());
+        const assignments = [...fields.keys()].map(column => column + ' = ?').join(', ');
+        db.prepare('UPDATE projects SET ' + assignments + ' WHERE id = ?').run(...fields.values(), projectId);
+      }
       return json(res, 200, bundle(projectId));
     }
     if (projectMatch && req.method === 'DELETE') {
@@ -2644,7 +2695,7 @@ const server = http.createServer(async (req, res) => {
     if (exportMatch && req.method === 'GET') {
       const includeImages = url.searchParams.get('images') !== '0';
       const project = projectOrThrow(exportMatch[1]);
-      return zipResponse(res, await exportProjectZip(exportMatch[1], includeImages), `pixelflow-${project.name.length < 24 ? encodeURIComponent(project.name) : project.id.slice(0, 8)}.zip`);
+      return await withArchiveTransfer(directory => streamZipResponse(res, projectArchiveEntries(project.id, includeImages), path.join(directory, 'project.zip'), `pixelflow-${project.name.length < 24 ? encodeURIComponent(project.name) : project.id.slice(0, 8)}.zip`));
     }
 
     const uploadMatch = pathname.match(/^\/api\/projects\/([^/]+)\/images$/);
@@ -2657,18 +2708,20 @@ const server = http.createServer(async (req, res) => {
       const encoded = String(input.data || '').replace(/^data:[^;]+;base64,/, '');
       const bytes = Buffer.from(encoded, 'base64');
       if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw httpError(400, 'image.tooLarge', '图片不能为空且不能超过 10MB');
-      const dimensions = readImageDimensions(bytes, mime);
+      const dimensions = await sharp(bytes).metadata().then(meta =>
+        ['png', 'jpeg', 'webp'].includes(meta.format) && meta.format === mime.slice(6) ? meta.autoOrient : null,
+      ).catch(() => null);
       if (!dimensions) throw httpError(400, 'image.unreadable', '无法读取图片尺寸，请重新选择有效的 PNG、JPG 或 WebP 图片');
       if (input.referenceOnly === true) await normalizeLocalImage(bytes, true);
       ensureProjectDirs(projectId);
       const imageId = uid();
       const extension = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
-      const relative = path.join('uploads', `${imageId}.${extension}`);
+      const relative = path.posix.join('uploads', `${imageId}.${extension}`);
       await writeFile(path.join(PROJECTS_ROOT, projectId, relative), bytes);
       db.prepare(`INSERT INTO images (id, project_id, source_type, file_path, mime_type, width, height, file_size, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(imageId, projectId, input.referenceOnly === true ? 'fusion_reference' : 'upload', relative, mime, dimensions.width, dimensions.height, bytes.length, now());
-      if (input.referenceOnly !== true) db.prepare('UPDATE projects SET current_image_id = ?, updated_at = ? WHERE id = ?').run(imageId, now(), projectId);
+      if (input.referenceOnly !== true) db.prepare('UPDATE projects SET current_image_id = ?, current_version_id = NULL, updated_at = ? WHERE id = ?').run(imageId, now(), projectId);
       else db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now(), projectId);
       return json(res, 201, bundle(projectId));
     }
@@ -2813,6 +2866,7 @@ const server = http.createServer(async (req, res) => {
     if (error.code) { payload.code = error.code; payload.params = error.params || {}; }
     if (error.affectedChildren !== undefined) payload.affectedChildren = error.affectedChildren;
     if (error.restartRequired) restartAfterResponse(res);
+    if (res.headersSent || res.destroyed) { res.destroy(); return; }
     return json(res, error.status || 500, payload);
   } finally {
     finishServiceRequest(requestToken);

@@ -332,7 +332,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
   {
     const fixture = await fixtureProject();
     const mark = calls.length;
-    imageResponse = transparentGenerated;
+    imageResponse = await sharp(transparentGenerated).resize(160, 120, { fit: 'fill' }).png().toBuffer();
     const started = await request(`/projects/${fixture.projectId}/remove-background`, {
       imageId: fixture.imageId,
       modelId: 'image',
@@ -359,6 +359,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
     const outputBytes = Buffer.from(await (await fetch(base + version.outputs[0].url)).arrayBuffer());
     const metadata = await sharp(outputBytes).metadata();
     const stats = await sharp(outputBytes).stats();
+    assert.deepEqual([metadata.width, metadata.height], [120, 90]);
     assert.equal(metadata.hasAlpha, true);
     assert.equal(stats.channels[3].min, 0);
     assert.equal(stats.channels[3].max, 255);
@@ -369,8 +370,10 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
     const unsupported = await request(`/projects/${fixture.projectId}/remove-background`, { imageId: fixture.imageId, modelId: 'sensenova', visionModelId: 'vision' }, 400);
     assert.equal(unsupported.code, 'backgroundRemoval.requiresTransparentModel');
 
+    imageResponse = await solid(160, 120, '#49b974');
     const opaqueStarted = await request(`/projects/${fixture.projectId}/remove-background`, { imageId: fixture.imageId, modelId: 'image', visionModelId: 'vision' }, 202);
     const opaqueTask = await finished(fixture.projectId, opaqueStarted.taskId);
+    imageResponse = generated;
     assert.equal(opaqueTask.status, 'failed');
     assert.equal(opaqueTask.errorCode, 'backgroundRemoval.invalidOutput');
     const afterOpaque = await request(`/projects/${fixture.projectId}`);
@@ -597,6 +600,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
   // 12) 文字编辑成功后，把修改后的完整文字快照继承给每张输出图；后续
   // 再打开编辑器直接读缓存，包含新增/替换/删除结果，也支持“全部删除”。
   {
+    imageResponse = await solid(160, 120, '#49b974');
     const fixture = await fixtureProject();
     const recognized = await request(`/projects/${fixture.projectId}/recognize-text`, { imageId: fixture.imageId, visionModelId: 'vision' });
     assert.equal(recognized.cached, false);
@@ -620,6 +624,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
     const bundle = await request(`/projects/${fixture.projectId}`);
     const version = bundle.versions.find((item) => item.operation === 'edit_text');
     assert.equal(version.outputs.length, 2);
+    assert.ok(version.outputs.every(output => output.width === 120 && output.height === 90));
     for (const output of version.outputs) {
       const inherited = await request(`/projects/${fixture.projectId}/recognize-text`, { imageId: output.id, visionModelId: 'vision' });
       assert.equal(inherited.cached, true);

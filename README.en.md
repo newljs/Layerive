@@ -150,6 +150,8 @@ Projects, images, conversations, and model settings stay on your machine. Source
 
 Export a project ZIP to move one project, or use a full backup to migrate to another install. Full backups can contain API keys, and restoring one replaces the destination's data.
 
+Open the project recycle bin under Data Management to see space used by deleted projects, restore a project, or confirm permanent removal. Full backups check referenced image files before restore and support migration between Windows, Linux, and macOS. Import and restore use temporary disk space in the data directory.
+
 ## FAQ
 
 <details>

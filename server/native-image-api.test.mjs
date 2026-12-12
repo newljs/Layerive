@@ -39,7 +39,7 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
   const solid = (width, height, background) => sharp({ create: { width, height, channels: 4, background } }).png().toBuffer();
   const source = await solid(80, 64, '#123456');
   const reference = await solid(64, 80, '#abcdef');
-  const generated = await solid(96, 96, '#44bb55');
+  const generated = await solid(100, 80, '#44bb55');
   const generatedJpeg = await sharp(generated).jpeg().toBuffer();
   const alpha = await sharp(await solid(80, 64, { r: 0, g: 0, b: 0, alpha: 0 })).composite([{ input: await solid(40, 64, '#44bb55'), left: 0, top: 0 }]).png().toBuffer();
   const calls = [];
@@ -329,6 +329,19 @@ test('native image APIs: presets, all seven models, generation/editing/fusion/lo
           const metadata = await sharp(bytes).metadata();
           assert.equal(metadata.format, format);
           if (provider === 'seedream') assert.equal(metadata.hasAlpha, true);
+        }
+        if (provider === 'gemini') {
+          const before = calls.length;
+          const task = await request('/projects/' + fixture.id + '/enhance', {
+            imageId: fixture.imageId, modelId: model.id, params: { size },
+          }, 202);
+          const completed = await finished(fixture.id, task.taskId);
+          assert.equal(completed.status, 'success', completed.error);
+          const call = calls.slice(before).find(call => call.url === '/v1/interactions');
+          assert.equal(call.body.response_format.aspect_ratio, '5:4');
+          const bundle = await request('/projects/' + fixture.id);
+          const [output] = bundle.versions[0].outputs;
+          assert.deepEqual([output.width, output.height], [80, 64]);
         }
       }
     }

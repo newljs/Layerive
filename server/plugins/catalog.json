@@ -3,21 +3,6 @@
     "id": "layerive.local-edit",
     "operation": "local_edit",
     "route": "local-edit",
-    "version": "1.0.0",
-    "apiVersion": 1,
-    "timeoutMs": 300000,
-    "requirements": {
-      "image": [
-        "edit_prompt"
-      ],
-      "vision": true,
-      "multipleImages": "with-reference"
-    }
-  },
-  {
-    "id": "layerive.remove-element",
-    "operation": "remove_element",
-    "route": "remove-element",
     "version": "1.1.0",
     "apiVersion": 1,
     "timeoutMs": 300000,
@@ -26,8 +11,25 @@
         "edit_prompt"
       ],
       "vision": true,
+      "multipleImages": "with-reference"
+    },
+    "preserveCanvas": true
+  },
+  {
+    "id": "layerive.remove-element",
+    "operation": "remove_element",
+    "route": "remove-element",
+    "version": "1.2.0",
+    "apiVersion": 1,
+    "timeoutMs": 300000,
+    "requirements": {
+      "image": [
+        "edit_prompt"
+      ],
+      "vision": true,
       "multipleImages": "none"
-    }
+    },
+    "preserveCanvas": true
   },
   {
     "id": "layerive.extract-asset",
@@ -48,7 +50,7 @@
     "id": "layerive.fusion",
     "operation": "fusion",
     "route": "fusion",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "apiVersion": 1,
     "timeoutMs": 300000,
     "requirements": {
@@ -57,7 +59,8 @@
       ],
       "vision": true,
       "multipleImages": "required"
-    }
+    },
+    "preserveCanvas": true
   },
   {
     "id": "layerive.outpaint",
@@ -76,7 +79,7 @@
   },
   {
     "id": "layerive.enhance",
-    "version": "1.0.0",
+    "version": "1.2.0",
     "apiVersion": 1,
     "operation": "enhance",
     "route": "enhance",
@@ -87,11 +90,12 @@
       ],
       "vision": false,
       "multipleImages": "none"
-    }
+    },
+    "preserveCanvas": true
   },
   {
     "id": "layerive.remove-background",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "apiVersion": 1,
     "operation": "remove_background",
     "route": "remove-background",
@@ -102,11 +106,12 @@
       ],
       "vision": true,
       "multipleImages": "none"
-    }
+    },
+    "preserveCanvas": true
   },
   {
     "id": "layerive.remove-watermark",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "apiVersion": 1,
     "operation": "remove_watermark",
     "route": "remove-watermark",
@@ -117,11 +122,12 @@
       ],
       "vision": true,
       "multipleImages": "none"
-    }
+    },
+    "preserveCanvas": true
   },
   {
     "id": "layerive.edit-text",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "apiVersion": 1,
     "operation": "edit_text",
     "route": "edit-text",
@@ -132,6 +138,7 @@
       ],
       "vision": true,
       "multipleImages": "none"
-    }
+    },
+    "preserveCanvas": true
   }
 ]

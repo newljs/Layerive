@@ -1,6 +1,6 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const { mkdirSync } = require('node:fs');
+const { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } = require('node:fs');
 const { createServer } = require('node:net');
 const path = require('node:path');
 
@@ -144,6 +144,27 @@ function installMenu(language = menuLanguage) {
   menuLanguage = language;
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
+
+ipcMain.on('local-storage', (event, operation, key, value) => {
+  event.returnValue = null;
+  if (event.sender !== mainWindow?.webContents || !event.senderFrame || !serverUrl ||
+      new URL(event.senderFrame.url).origin !== serverUrl || typeof key !== 'string') return;
+  if (!['layerive-theme', 'pixelflow.view-mode', 'layerive-language'].includes(key) &&
+      !/^layerive-draft:[a-f0-9-]{36}$/i.test(key)) return;
+  const directory = path.join(app.getPath('userData'), 'preferences');
+  const filename = path.join(directory, key.replace(':', '_') + '.txt');
+  try {
+    if (operation === 'get') event.returnValue = readFileSync(filename, 'utf8');
+    else if (operation === 'remove') rmSync(filename, { force: true });
+    else if (operation === 'set' && typeof value === 'string' && Buffer.byteLength(value) <= 4 * 1024 * 1024) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(filename + '.tmp', value, 'utf8');
+      renameSync(filename + '.tmp', filename);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('Layerive preferences:', error.message);
+  }
+});
 
 ipcMain.on('language-changed', (_event, language) => {
   if (language !== 'zh' && language !== 'en') return;

@@ -10,16 +10,23 @@ import { CompareImagePicker } from './CompareImagePicker';
 import { workspacePlugins, taskKindForOperation } from './plugins/registry';
 import type { TaskKind } from './plugins/types';
 import { localEditStageKeys, removeElementStageKey } from './plugins/definitions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, readFileAsDataUrl, thumbUrl } from './api';
 import { useConfirm } from './ConfirmDialog';
 import { Icon, type IconName } from './Icon';
 import { LanguageToggle, useLanguage, tf, type Language, type TranslationKey } from './i18n';
-import { PromptGalleryModal } from './PromptGalleryModal';
 import { sizesForProvider, defaultSizeForProvider, closestSizeForDimensions, isValidSizeForProvider, type OutputFormat } from './sizes';
 import { useTheme } from './theme';
+import { storageGet, storageSet, storageRemove } from './localPreferences';
 import type { GalleryEntry } from './gallery';
 import type { BatchEditProgress, CleanupMode, ExtractionMode, FusionMode, GenerationTask, LocalEditReference, ModelConfig, ModelExecutionLog, ProjectBundle, ProjectImage, TextSegment, Version } from './types';
+
+function serializeDraftRecovery(snapshot: Record<string, unknown>) {
+  const { expectedCurrentImageId: _, ...cached } = snapshot;
+  return JSON.stringify(cached);
+}
+
+const PromptGalleryModal = lazy(() => import('./PromptGalleryModal').then(module => ({ default: module.PromptGalleryModal })));
 
 const {
   local_edit: { Panel: LocalEditPanel },
@@ -582,16 +589,19 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   const extractBoxStart = useRef<{ x: number; y: number } | null>(null);
   const bundleRef = useRef<ProjectBundle | null>(null);
   const draftSnapshot = useRef<Record<string, unknown>>({});
+  const draftWrite = useRef<Promise<boolean>>(Promise.resolve(true));
+  const pendingGeneration = useRef(false);
   const draftCacheKey = `layerive-draft:${projectId}`;
 
   const generating = activeTask !== null;
   // 服务端任务/消息文本带稳定码时按 msg.* 字典本地化；历史数据回退原文。
+  const messageKey = (code: string) => code.startsWith('msg.') ? code : 'msg.' + code;
   const taskErrorText = (task: GenerationTask, fallback: string) => {
     if (!task.error) return fallback;
-    return task.errorCode ? tf(`msg.${task.errorCode}`, task.error, task.errorParams || {}) : task.error;
+    return task.errorCode ? tf(messageKey(task.errorCode), task.error, task.errorParams || {}) : task.error;
   };
   const persistedText = (content: { code?: string; params?: unknown; text?: string; message?: string }, raw: string) =>
-    content.code ? tf(`msg.${content.code}`, raw, (content.params as Record<string, string | number>) || {}) : raw;
+    content.code ? tf(messageKey(content.code), raw, (content.params as Record<string, string | number>) || {}) : raw;
   const visionBusy = generating || recognizingText || textEditSubmitting || localEditSubmitting || removeElementSubmitting || extractSubmitting || removingWatermark || removingBackground || savingToGallery;
   const imageMap = useMemo(() => new Map((bundle?.images || []).map((image) => [image.id, image])), [bundle?.images]);
   const currentImage = currentImageId ? imageMap.get(currentImageId) || null : null;
@@ -604,9 +614,12 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   const imageEditSupported = Boolean(selectedModel?.capabilities.includes('edit_prompt'));
   const imageGenerationSupported = Boolean(selectedModel?.capabilities.includes('text_to_image'));
   const editToolDisabled = !currentImage || !imageEditSupported || generating || removingWatermark || removingBackground || enhancing;
-  const needsImageEdit = Boolean(inputImageId) || operation === 'edit_prompt' || operation === 'image_to_image';
-  const needsImageGeneration = !inputImageId || operation === 'text_to_image';
-  const composerCapabilityError = selectedModel && (needsImageEdit && !imageEditSupported ? 'ws.modelNoEditPrompt'
+  const explicitEdit = operation === 'edit_prompt' || operation === 'image_to_image';
+  const needsImageEdit = operation !== 'text_to_image' && (Boolean(inputImage) || explicitEdit);
+  const needsImageGeneration = !needsImageEdit;
+  const composerCapabilityError = !selectedModel ? 'ws.selectImageModel'
+    : explicitEdit && !inputImage ? 'ws.selectEditInput'
+    : (needsImageEdit && !imageEditSupported ? 'ws.modelNoEditPrompt'
     : needsImageGeneration && !imageGenerationSupported ? 'ws.modelNoTextToImage' : undefined);
   const fusionReady = Boolean(currentImage && imageEditSupported && visionModels.some(model => model.id === visionModelId));
   const selectedVisionModel = visionModels.find((model) => model.id === visionModelId);
@@ -619,7 +632,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   bundleRef.current = bundle;
   // While a task owns the project image pointer, a pending draft save must not
   // overwrite a fast model result with the image that was visible at submit.
-  draftSnapshot.current = { draft: { prompt, stylePrompt, operation, modelId, visionModelId, size, outputFormat, transparentBg, count, inputImageId, fusionImageIds, fusionType, fusionInstruction }, ...(!generating ? { currentImageId } : {}), defaultModelId: modelId };
+  draftSnapshot.current = { draft: { prompt, stylePrompt, operation, modelId, visionModelId, size, outputFormat, transparentBg, count, inputImageId, fusionImageIds, fusionType, fusionInstruction }, ...(!generating ? { currentImageId, expectedCurrentImageId: bundle?.project.currentImageId ?? null } : {}), defaultModelId: modelId };
   const detectedBatchVariables = batchVariableNames(batchTemplate);
   const batchRows = Array.from({ length: batchQuantity }, (_, index) => Object.fromEntries(
     detectedBatchVariables.map((name) => [name, String(batchVariableValues[name]?.[index] || '').trim()]),
@@ -676,22 +689,31 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
     }
   }, []);
 
-  const flushDraft = useCallback(async () => {
-    if (!initialized.current || !bundleRef.current) return true;
-    setSaveState('saving');
-    try {
-      const data = await api.updateProject(projectId, draftSnapshot.current);
-      setBundle((current) => current ? { ...current, project: data.project } : data);
-      localStorage.removeItem(draftCacheKey);
-      setSaveState('saved');
-      return true;
-    } catch {
-      setSaveState('failed');
-      return false;
-    }
+  const flushDraft = useCallback(() => {
+    if (!initialized.current || !bundleRef.current) return Promise.resolve(true);
+    const saveLatest = async () => {
+      setSaveState('saving');
+      const snapshot = draftSnapshot.current;
+      const saved = serializeDraftRecovery(snapshot);
+      try {
+        const { project } = await api.updateProject(projectId, snapshot);
+        setBundle(current => current && project.updatedAt >= current.project.updatedAt ? { ...current, project } : current);
+        if (serializeDraftRecovery(draftSnapshot.current) === saved) {
+          if (storageGet(draftCacheKey) === saved) storageRemove(draftCacheKey);
+          setSaveState('saved');
+          return true;
+        }
+        return saveLatest();
+      } catch {
+        setSaveState('failed');
+        return false;
+      }
+    };
+    draftWrite.current = draftWrite.current.then(saveLatest);
+    return draftWrite.current;
   }, [draftCacheKey, projectId]);
 
-  const startPolling = useCallback((taskId: string, kind: TaskKind, target?: ProcessingTarget, initialStage?: ActiveImageTask['stage']) => {
+  const startPolling = useCallback((taskId: string, kind: TaskKind, target?: ProcessingTarget, initialStage?: ActiveImageTask['stage'], submittedPrompt?: string) => {
     stopPolling();
     const revision = pollRevision.current;
     const isCurrent = () => pollRevision.current === revision;
@@ -735,7 +757,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
           if (progress.status === 'success') notify(tRef.current('ws.batchDoneAll', { label: batchLabel, count: progress.completed }), 'success');
           else if (progress.status === 'partial') notify(tRef.current('ws.batchDonePartial', { label: batchLabel, completed: progress.completed, total: progress.total, failed: progress.failed }), 'error');
           else if (progress.status === 'canceled') notify(tRef.current('ws.batchDoneCanceled', { label: batchLabel, count: progress.completed }), 'error');
-          else notify(progress.error ? (progress.errorCode ? tf(`msg.${progress.errorCode}`, progress.error, progress.errorParams || {}) : progress.error) : tRef.current('ws.batchFailed', { label: batchLabel }), 'error');
+          else notify(progress.error ? (progress.errorCode ? tf(messageKey(progress.errorCode), progress.error, progress.errorParams || {}) : progress.error) : tRef.current('ws.batchFailed', { label: batchLabel }), 'error');
           onProjectChanged();
           return;
         }
@@ -757,7 +779,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
           if (task.status === 'partial') {
             notify(taskErrorText(task, tRef.current('ws.partialKeep')), 'error');
           } else if (kind === 'generate') {
-            setPrompt('');
+            if (submittedPrompt !== undefined) setPrompt(current => current === submittedPrompt ? '' : current);
             notify(tRef.current('ws.createdVersion', { number: data.versions[0]?.number }), 'success');
           } else if (kind === 'fusion') {
             setFusionPoint(null);
@@ -816,9 +838,9 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
       setBundle(data);
       let cached: Record<string, unknown> = {};
       try {
-        const parsed = JSON.parse(localStorage.getItem(draftCacheKey) || '{}');
+        const parsed = JSON.parse(storageGet(draftCacheKey) || '{}');
         if (parsed && typeof parsed === 'object') cached = parsed as Record<string, unknown>;
-      } catch { localStorage.removeItem(draftCacheKey); }
+      } catch { storageRemove(draftCacheKey); }
       const cachedDraft = cached.draft && typeof cached.draft === 'object' ? cached.draft as Record<string, unknown> : {};
       const draft = { ...(data.project.draft || {}), ...cachedDraft };
       setFusionImageIds(Array.isArray(draft.fusionImageIds) ? draft.fusionImageIds.filter((id): id is string => typeof id === 'string' && data.images.some(image => image.id === id)) : data.images.filter(image => image.sourceType === 'fusion_reference').map(image => image.id));
@@ -828,15 +850,20 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
       setStylePrompt(String(draft.stylePrompt || ''));
       setBatchStylePrompt(String(draft.stylePrompt || ''));
       setOperation(String(draft.operation || 'auto'));
-      setModelId(String(draft.modelId || data.project.defaultModelId || activeModel));
+      const nextModel = [draft.modelId, data.project.defaultModelId, activeModel]
+        .map(id => imageModels.find(model => model.id === id)).find(Boolean) || imageModels[0];
+      setModelId(nextModel?.id || '');
       const savedVisionModelId = String(draft.visionModelId || '');
       setVisionModelId(visionModels.some((model) => model.id === savedVisionModelId) ? savedVisionModelId : fallbackVisionModelId);
-      setSize(String(draft.size || defaultSizeForProvider(imageModels.find((model) => model.id === String(draft.modelId || data.project.defaultModelId || activeModel)))));
+      setSize(String(draft.size || defaultSizeForProvider(nextModel)));
       setOutputFormat((draft.outputFormat as OutputFormat) || 'png');
       setTransparentBg(Boolean(draft.transparentBg));
       setCount(Number(draft.count || 1));
       const cachedCurrentImageId = typeof cached.currentImageId === 'string' && data.images.some((image) => image.id === cached.currentImageId) ? cached.currentImageId : null;
-      setCurrentImageId(cachedCurrentImageId || data.project.currentImageId || data.versions[0]?.selectedImageId || data.images.at(-1)?.id || null);
+      const serverCurrentImageId = data.images.find(image => image.id === data.project.currentImageId)?.id;
+      setCurrentImageId(cachedCurrentImageId || serverCurrentImageId ||
+        data.versions.find(version => version.selectedImageId)?.selectedImageId ||
+        data.images.filter(image => image.sourceType === 'upload').at(-1)?.id || null);
       const cachedInputImageId = typeof draft.inputImageId === 'string' && data.images.some((image) => image.id === draft.inputImageId) ? draft.inputImageId : null;
       setInputImageId(cachedInputImageId);
       initialized.current = true;
@@ -851,7 +878,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
 
   useEffect(() => {
     if (!initialized.current || !bundle) return;
-    try { localStorage.setItem(draftCacheKey, JSON.stringify(draftSnapshot.current)); } catch { /* local storage may be unavailable */ }
+    storageSet(draftCacheKey, serializeDraftRecovery(draftSnapshot.current));
     setSaveState('saving');
     const timer = window.setTimeout(() => { void flushDraft(); }, 900);
     return () => window.clearTimeout(timer);
@@ -860,7 +887,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   useEffect(() => {
     const persistDraft = () => {
       if (!initialized.current) return;
-      try { localStorage.setItem(draftCacheKey, JSON.stringify(draftSnapshot.current)); } catch { /* local storage may be unavailable */ }
+      storageSet(draftCacheKey, serializeDraftRecovery(draftSnapshot.current));
     };
     window.addEventListener('pagehide', persistDraft);
     return () => window.removeEventListener('pagehide', persistDraft);
@@ -1462,7 +1489,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
         imageId: currentImage.id,
         modelId,
         parentVersionId: currentVersion?.id || null,
-        params: { size, count, quality: selectedModel?.defaultParams.quality || 'auto', outputFormat, transparent: false },
+        params: { count, quality: selectedModel?.defaultParams.quality || 'auto', outputFormat, transparent: false },
       });
       startPolling(result.taskId, 'enhance', { imageId: currentImage.id });
     } catch (error) { notify((error as Error).message, 'error'); }
@@ -1608,18 +1635,26 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
   });
 
   async function send() {
-    if ((!prompt.trim() && !inputImageId) || generating || composerCapabilityError) return;
+    const source = needsImageEdit ? inputImage : null;
+    if ((!prompt.trim() && !source) || generating || pendingGeneration.current || composerCapabilityError) return;
+    pendingGeneration.current = true;
+    const submittedPrompt = prompt;
+    const target = { imageId: source?.id || null, size };
+    setActiveTask({ id: null, kind: 'generate', target });
     try {
       const result = await api.generate(projectId, {
-        prompt: prompt.trim(), operation, modelId, inputImageId, parentVersionId: inputVersion?.id || null,
-        visionModelId: count > 1 && prompt.trim() ? visionModelId || undefined : undefined,
+        prompt: submittedPrompt.trim(), operation, modelId, requestId: crypto.randomUUID(),
+        inputImageId: source?.id, parentVersionId: source ? inputVersion?.id : null,
+        stylePrompt: source ? undefined : stylePrompt,
+        visionModelId: count > 1 && submittedPrompt.trim() ? visionModelId || undefined : undefined,
         params: { size, count, quality: selectedModel?.defaultParams.quality || 'auto', outputFormat, transparent: transparentBg },
       });
-      startPolling(result.taskId, 'generate', { imageId: inputImageId, size });
+      startPolling(result.taskId, 'generate', target, undefined, submittedPrompt);
     } catch (error) {
+      setActiveTask(null);
       notify((error as Error).message, 'error');
       try { setBundle(await api.getProject(projectId)); } catch { /* keep current view */ }
-    }
+    } finally { pendingGeneration.current = false; }
   }
 
   function syncBatchTemplateEditor() {
@@ -1766,7 +1801,10 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
     async function deleteAndRefresh(force: boolean) {
       const data = await api.deleteVersion(projectId, version.id, force);
       setBundle(data);
-      if (currentVersion?.id === version.id) setCurrentImageId(data.project.currentImageId || null);
+      const visible = new Set(data.images.map(image => image.id));
+      setCurrentImageId(current => current && !visible.has(current) ? data.project.currentImageId : current);
+      setInputImageId(current => current && !visible.has(current) ? null : current);
+      setFusionImageIds(current => current.filter(id => visible.has(id)));
       notify(t('ws.versionDeleted', { number: version.number }));
       onProjectChanged();
     }
@@ -1852,7 +1890,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
         </div>
         <div className={`autosave-state ${saveState}`}><span />{saveState === 'saving' ? t('ws.saveStateSaving') : saveState === 'failed' ? t('ws.saveStateFailed') : t('ws.saveStateSaved')}</div>
         <div className="workspace-header-actions">
-          <select value={modelId} onChange={(event) => setModelId(event.target.value)} aria-label={t('ws.imageModelAria')} title={t('ws.imageModelTitle')}>{imageModels.map((model) => <option key={model.id} value={model.id}>{t('ws.imageModelOption', { name: model.name })}</option>)}</select>
+          <select value={modelId} onChange={(event) => setModelId(event.target.value)} aria-label={t('ws.imageModelAria')} title={t('ws.imageModelTitle')}>{!imageModels.length && <option value="">{t('ws.selectImageModel')}</option>}{imageModels.map((model) => <option key={model.id} value={model.id}>{t('ws.imageModelOption', { name: model.name })}</option>)}</select>
           <select className="vision-model-select" value={visionModelId} onChange={(event) => setVisionModelId(event.target.value)} aria-label={t('ws.visionModelAria')} title={t('ws.visionModelTitle')} disabled={!visionModels.length || visionBusy}>
             {!visionModels.length && <option value="">{t('ws.noVisionModel')}</option>}
             {visionModels.map((model) => <option key={model.id} value={model.id}>{t('ws.visionModelOption', { name: model.name })}</option>)}
@@ -1978,7 +2016,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
             <div className="composer-tools">
               <div className="composer-left">
                 <button className="attach-button" onClick={() => fileRef.current?.click()} disabled={uploading} aria-label={t('ws.uploadImageAria')}>{uploading ? '…' : <Icon name="plus" size={16} />}</button>
-                <select value={operation} onChange={(event) => setOperation(event.target.value)}><option value="auto">{t('op.auto')}</option><option value="text_to_image">{t('op.text_to_image')}</option><option value="image_to_image">{t('op.image_to_image')}</option><option value="edit_prompt">{t('op.edit_prompt')}</option></select>
+                <select value={operation} onChange={(event) => { setOperation(event.target.value); if (event.target.value === 'text_to_image') setInputImageId(null); }}><option value="auto">{t('op.auto')}</option><option value="text_to_image">{t('op.text_to_image')}</option><option value="image_to_image">{t('op.image_to_image')}</option><option value="edit_prompt">{t('op.edit_prompt')}</option></select>
                 <select value={size} onChange={(event) => setSize(event.target.value)} title={t('ws.sizeTitle')}>
                   {sizesForProvider(selectedModel).map((option) => <option key={option.value} value={option.value}>{option.ratio} · {option.value}</option>)}
                   {!isValidSizeForProvider(selectedModel, size) && <option value={size}>{size}</option>}
@@ -1989,7 +2027,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
                   {canUseTransparentBackground && <button type="button" className={`bg-toggle ${transparentBg ? 'active' : ''}`} disabled={outputFormat === 'jpeg'} title={outputFormat === 'jpeg' ? t('ws.transparentJpeg') : t('ws.transparentTitle')} onClick={() => setTransparentBg((value) => !value)}>{t('ws.transparent')}</button>}
                 </>}
               </div>
-              <button className="send-button" disabled={generating || (!prompt.trim() && !inputImageId) || Boolean(composerCapabilityError)} title={composerCapabilityError ? t(composerCapabilityError) : undefined} onClick={() => void send()} aria-label={t('ws.sendAria')}><Icon name="up" size={17} /></button>
+              <button className="send-button" disabled={generating || (!prompt.trim() && !(needsImageEdit && inputImage)) || Boolean(composerCapabilityError)} title={composerCapabilityError ? t(composerCapabilityError) : undefined} onClick={() => void send()} aria-label={t('ws.sendAria')}><Icon name="up" size={17} /></button>
             </div>
             <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => event.target.files?.[0] && void upload(event.target.files[0])} />
           </div>
@@ -2125,7 +2163,7 @@ export function WorkspaceView({ projectId, models, activeModel, activeVisionMode
       </div>}
 
       {versionTreeOpen && <VersionTreeModal versions={bundle.versions} currentVersionId={currentVersion?.id || null} freshIds={freshTreeIds} onClose={() => { setVersionTreeOpen(false); setFreshTreeIds([]); }} onSelect={(version) => { chooseVersion(version); setVersionTreeOpen(false); setFreshTreeIds([]); }} />}
-      {galleryOpen && <PromptGalleryModal visionModelId={selectedVisionModel?.id || ''} onClose={() => setGalleryOpen(false)} onUsePrompt={useGalleryPrompt} onUseStyle={useGalleryStyle} />}
+      {galleryOpen && <Suspense fallback={null}><PromptGalleryModal visionModelId={selectedVisionModel?.id || ''} onClose={() => setGalleryOpen(false)} onUsePrompt={useGalleryPrompt} onUseStyle={useGalleryStyle} /></Suspense>}
       {modelLogsOpen && <ModelLogsModal projectId={projectId} onClose={() => setModelLogsOpen(false)} />}
 
       {textEditorOpen && textImage && <TextEditorPanel textImage={textImage} textEditSubmitting={textEditSubmitting} generating={generating} setTextEditorOpen={setTextEditorOpen} recognitionModel={recognitionModel} boxMode={boxMode} onBoxStart={onBoxStart} onBoxMove={onBoxMove} onBoxEnd={onBoxEnd} textSegments={textSegments} draftRect={draftRect} setBoxMode={setBoxMode} setDraftRect={setDraftRect} recognizingText={recognizingText} textEditorError={textEditorError} openTextEditor={openTextEditor} updateTextSegment={updateTextSegment} removeTextSegment={removeTextSegment} hasTextChanges={hasTextChanges} submitTextEdit={submitTextEdit} />}

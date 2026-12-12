@@ -1770,3 +1770,9 @@ html[data-theme='dark'] .canvas-processing-status button { border-color: #50435f
 html[data-theme='dark'] .generation-placeholder { border-color: #4b405e; background: linear-gradient(145deg, #262130, #1c1923); }
 html[data-theme='dark'] .generation-placeholder-content { color: #aa99d4; }
 html[data-theme='dark'] .generation-placeholder-content strong { color: #d0c2f3; }
+
+.data-actions .trash-section { grid-column: 1 / -1; }
+.trash-project { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.trash-project strong { overflow-wrap: anywhere; }
+.trash-project p { margin: 4px 0 0; }
+.trash-actions { display: flex; flex-wrap: wrap; gap: 6px; }

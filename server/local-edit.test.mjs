@@ -83,7 +83,7 @@ test('local edit API: ordered dual-image inputs across providers, history, failu
   await mkdir(configRoot);
   const sourceBytes = await solid(120, 90, '#264560');
   const reference = { data: (await solid(80, 100, 'red')).toString('base64'), mimeType: 'image/png' };
-  const generated = await solid(128, 128, '#49b974');
+  const generated = await solid(128, 96, '#49b974');
   const calls = [];
   let mode = 'success';
   let releaseVision;
@@ -180,7 +180,7 @@ test('local edit API: ordered dual-image inputs across providers, history, failu
     // Both full images must reach the provider in order, with no crop or pasted subject.
     const normalized = [await normalizeLocalImage(sourceBytes), await normalizeLocalImage(referenceBytes(reference), true)];
     for (const [index, image] of normalized.entries()) {
-      const expected = protocol === 'sensenova' ? await normalizeSenseNovaInput(image.buffer, '1024x1024') : image;
+      const expected = protocol === 'sensenova' ? await normalizeSenseNovaInput(image.buffer, undefined, { fillCanvas: true }) : image;
       const actualMetadata = await sharp(images[index]).metadata();
       assert.equal(actualMetadata.width, expected.width);
       assert.equal(actualMetadata.height, expected.height);

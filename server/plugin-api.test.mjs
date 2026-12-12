@@ -21,6 +21,7 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
   let visionOverride;
   let visionGate;
   let failImage = false;
+  let senseNovaEdit;
   const stub = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -29,6 +30,17 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     res.setHeader('Content-Type', 'application/json');
     if (req.url.endsWith('/images/edits')) {
       if (failImage) { res.statusCode = 500; return res.end(JSON.stringify({ error: { message: 'fixture image failure' } })); }
+      if (req.headers['content-type']?.startsWith('application/json')) {
+        const input = JSON.parse(requestText);
+        const image = Buffer.from(input.images[0].image_url.split(',')[1], 'base64');
+        try {
+          const output = await senseNovaEdit(input, image);
+          return res.end(JSON.stringify({ data: [{ b64_json: output.toString('base64') }] }));
+        } catch (error) {
+          res.statusCode = 500;
+          return res.end(JSON.stringify({ error: { message: error.message } }));
+        }
+      }
       return res.end(JSON.stringify({ data: [{ b64_json: (requestText.includes('\r\n\r\ntransparent\r\n') ? generated : source).toString('base64') }] }));
     }
     if (visionGate) await visionGate;
@@ -50,6 +62,8 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
       { id: 'image', type: 'image', provider: 'custom', name: 'Fixture image', model: 'fixture', baseUrl, apiKey: 'plugin-test-secret', capabilities: ['edit_prompt'], transparentBackground: true, outputFormats: ['png'], defaultParams: { size: '1024x1024' } },
       { id: 'vision', type: 'vision', provider: 'custom', name: 'Fixture vision', model: 'fixture', baseUrl, apiKey: 'plugin-test-secret', apiFormat: 'chat_completions' },
       { id: 'no-edit', type: 'image', provider: 'custom', name: 'No edit', model: 'fixture', baseUrl, apiKey: 'plugin-test-secret', capabilities: ['text_to_image'] },
+      { id: 'sensenova', type: 'image', provider: 'sensenova', name: 'Fixture SenseNova', model: 'sensenova-u1.6-lite',
+        baseUrl, apiKey: 'plugin-test-secret', capabilities: ['edit_prompt'] },
     ],
   }));
   const child = spawn(process.execPath, ['server/index.mjs'], {
@@ -160,6 +174,112 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     await until(async () => { task = await request(prefix + '/tasks/' + started.taskId); return task.status !== 'generating'; });
     return task;
   }
+  await t.test('canvas-preserving edits use the source frame and reject reframed output', async () => {
+    const solid = (width, height, background) =>
+      sharp({ create: { width, height, channels: 3, background } }).png().toBuffer();
+    async function upload(bytes) {
+      const result = await request(prefix + '/images', { data: bytes.toString('base64'), mimeType: 'image/png' }, 201);
+      return result.project.currentImageId;
+    }
+    async function enhance(imageId) {
+      return finished(await request(prefix + '/enhance', {
+        imageId, modelId: 'sensenova', params: { size: '1664x2496', count: 1 },
+      }, 202));
+    }
+    async function dimensionsOfCurrent(width, height, operation = 'enhance') {
+      const project = await request(prefix);
+      const version = project.versions[0];
+      assert.equal(version.operation, operation);
+      const { url, width: savedWidth, height: savedHeight } = version.outputs[0];
+      assert.deepEqual([savedWidth, savedHeight], [width, height]);
+      const bytes = Buffer.from(await (await fetch(base + url)).arrayBuffer());
+      const meta = await sharp(bytes).metadata();
+      assert.deepEqual([meta.width, meta.height], [width, height]);
+      return bytes;
+    }
+
+    const poster = await upload(await solid(1792, 2400, '#bb0066'));
+    senseNovaEdit = async (input, inputImage) => {
+      assert.equal(input.size, 'auto');
+      const meta = await sharp(inputImage).metadata();
+      assert.deepEqual([meta.width, meta.height], [1792, 2400]);
+      return solid(896, 1200, '#bb0066');
+    };
+    const enhanced = await enhance(poster);
+    assert.equal(enhanced.status, 'success', enhanced.error);
+    await dimensionsOfCurrent(1792, 2400);
+
+    // The edges of an odd-sized frame must still describe the whole original
+    // image after alignment. Mirrored padding would duplicate the edge stripe.
+    const oddImage = await sharp(await solid(513, 601, '#bb0066'))
+      .composite([{ input: await solid(4, 601, '#00ff00'), top: 0, left: 0 }]).png().toBuffer();
+    const odd = await upload(oddImage);
+    senseNovaEdit = async (_input, inputImage) => {
+      const meta = await sharp(inputImage).metadata();
+      assert.deepEqual([meta.width, meta.height], [544, 608]);
+      const { data, info } = await sharp(inputImage).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      assert.equal(info.width, 544);
+      assert.ok(data[1] > 240, 'the original edge stripe is at the frame boundary');
+      assert.ok(data[12 * info.channels + 1] < 20, 'no provider-only padding was added');
+      return inputImage;
+    };
+    const aligned = await enhance(odd);
+    assert.equal(aligned.status, 'success', aligned.error);
+    const image = await dimensionsOfCurrent(513, 601);
+    const { data, info } = await sharp(image).raw().toBuffer({ resolveWithObject: true });
+    assert.ok(data[1] > 230);
+    assert.deepEqual([...data.subarray(data.length - info.channels, data.length - info.channels + 3)], [187, 0, 102]);
+
+    const before = await request(prefix);
+    senseNovaEdit = () => solid(1696, 2528, '#44bb55');
+    const reframed = await enhance(poster);
+    assert.equal(reframed.status, 'failed');
+    assert.equal(reframed.errorCode, 'image.changedEditCanvas');
+    const after = await request(prefix);
+    assert.equal(after.project.currentImageId, before.project.currentImageId);
+    assert.equal(after.versions.length, before.versions.length);
+
+    const routes = [
+      ['/remove-watermark', 'remove_watermark', {}],
+      ['/edit-text', 'edit_text', { segments: [{ id: 'title', originalText: '原文', text: '新文字' }] }],
+      ['/fusion', 'fusion', { referenceImageId, point: { x: 25, y: 60 } }],
+      ['/plugins/layerive.colorize/run', 'recipe_colorize', { fields: { reference: referenceImageId } }],
+    ];
+    for (const [route, operation, extra] of routes) {
+      const requestBody = {
+        imageId: poster, modelId: 'sensenova', visionModelId: 'vision',
+        params: { size: '1664x2496', count: 1 }, ...extra,
+      };
+      senseNovaEdit = async (input, inputImage) => {
+        const metadata = await sharp(inputImage).metadata();
+        assert.deepEqual([metadata.width, metadata.height], [1792, 2400]);
+        assert.equal(input.images.length, extra.referenceImageId || extra.fields ? 2 : 1);
+        return solid(896, 1200, '#bb0066');
+      };
+      const valid = await finished(await request(prefix + route, requestBody, 202));
+      assert.equal(valid.status, 'success', operation + ': ' + valid.error);
+      await dimensionsOfCurrent(1792, 2400, operation);
+      const saved = await request(prefix);
+      senseNovaEdit = () => solid(1696, 2528, '#44bb55');
+      const invalid = await finished(await request(prefix + route, requestBody, 202));
+      assert.equal(invalid.status, 'failed');
+      assert.equal(invalid.errorCode, 'image.changedEditCanvas');
+      const unchanged = await request(prefix);
+      assert.equal(unchanged.project.currentImageId, saved.project.currentImageId);
+      assert.equal(unchanged.versions.length, saved.versions.length);
+    }
+    senseNovaEdit = async (_input, inputImage) => {
+      const meta = await sharp(inputImage).metadata();
+      assert.deepEqual([meta.width, meta.height], [2048, 2048]);
+      return solid(256, 256, '#bb0066');
+    };
+    const outpaint = await finished(await request(prefix + '/outpaint', {
+      imageId: poster, modelId: 'sensenova', size: '2048x2048',
+    }, 202));
+    assert.equal(outpaint.status, 'success', outpaint.error);
+    await dimensionsOfCurrent(256, 256, 'outpaint');
+  });
+
   for (const route of ['edit-text', 'remove-watermark', 'remove-background', 'colorize']) {
     await t.test(route + ' planning returns a task immediately and can be canceled before generation', async () => {
       let release;

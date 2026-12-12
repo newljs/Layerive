@@ -43,8 +43,9 @@ function senseNovaCanvas(width, height, preferredSize) {
 // SenseNova validates reference images more strictly than the local
 // upload endpoint. Re-encode only the provider-bound copy: project originals
 // stay untouched, while the request image uses a supported canvas and colour
-// space. Edge-copy padding preserves the composition without cropping it.
-export async function normalizeSenseNovaInput(bytes, preferredSize) {
+// space. Ordinary requests can pad with edge pixels. Fixed-canvas edits can
+// instead resample the complete frame to keep percentage geometry stable.
+export async function normalizeSenseNovaInput(bytes, preferredSize, { fillCanvas = false } = {}) {
   const metadata = await sharp(bytes, decodeOptions).metadata();
   if (!['png', 'jpeg', 'webp'].includes(metadata.format) || (metadata.pages || 1) > 1) {
     throw invalid('日日新参考图仅支持静态 PNG、JPEG、WebP 图片');
@@ -54,8 +55,10 @@ export async function normalizeSenseNovaInput(bytes, preferredSize) {
   if (!orientedWidth || !orientedHeight) throw invalid('无法读取日日新参考图尺寸');
   const canvas = senseNovaCanvas(orientedWidth, orientedHeight, preferredSize);
   const scale = Math.min(canvas.width / orientedWidth, canvas.height / orientedHeight);
-  const resizedWidth = Math.max(1, Math.min(canvas.width, Math.round(orientedWidth * scale)));
-  const resizedHeight = Math.max(1, Math.min(canvas.height, Math.round(orientedHeight * scale)));
+  // Whole-frame resampling keeps percentage coordinates valid for edits
+  // that will be mapped back to the source canvas.
+  const resizedWidth = fillCanvas ? canvas.width : Math.max(1, Math.min(canvas.width, Math.round(orientedWidth * scale)));
+  const resizedHeight = fillCanvas ? canvas.height : Math.max(1, Math.min(canvas.height, Math.round(orientedHeight * scale)));
   const left = Math.floor((canvas.width - resizedWidth) / 2);
   const top = Math.floor((canvas.height - resizedHeight) / 2);
   const prepared = sharp(bytes, decodeOptions).autoOrient().toColourspace('srgb')
@@ -69,11 +72,11 @@ export async function normalizeSenseNovaInput(bytes, preferredSize) {
     });
   const png = await prepared.clone().png({ compressionLevel: 9 }).toBuffer();
   if (png.length <= SENSENOVA_MAX_INPUT_BYTES) {
-    return { buffer: png, mime_type: 'image/png', width: canvas.width, height: canvas.height };
+    return { ...canvas, buffer: png, mime_type: 'image/png' };
   }
   const jpeg = await prepared.clone().flatten({ background: '#ffffff' }).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
   if (jpeg.length > SENSENOVA_MAX_INPUT_BYTES) throw invalid('日日新参考图规范化后仍超过 10MB，请先缩小图片后重试');
-  return { buffer: jpeg, mime_type: 'image/jpeg', width: canvas.width, height: canvas.height };
+  return { ...canvas, buffer: jpeg, mime_type: 'image/jpeg' };
 }
 
 export function validateRect(value, label = '框选区域') {

@@ -4,3 +4,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('layeriveI18n', {
   setLanguage: (language) => ipcRenderer.send('language-changed', String(language)),
 });
+
+contextBridge.exposeInMainWorld('layeriveStorage', {
+  get: key => ipcRenderer.sendSync('local-storage', 'get', key),
+  set: (key, value) => ipcRenderer.sendSync('local-storage', 'set', key, value),
+  remove: key => ipcRenderer.sendSync('local-storage', 'remove', key),
+});

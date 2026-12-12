@@ -1,3 +1,4 @@
+import { storageGet, storageSet } from '../localPreferences';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { zhCN, type TranslationKey } from './zh-CN';
 import { enUS } from './en-US';
@@ -73,7 +74,7 @@ const LanguageContext = createContext<LanguageContextValue>({
 });
 
 function initialLanguage(): Language {
-  try { return localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'zh'; }
+  try { return storageGet(STORAGE_KEY) === 'en' ? 'en' : 'zh'; }
   catch { return 'zh'; }
 }
 
@@ -85,7 +86,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = HTML_LANG[language];
     document.title = DOC_TITLES[language];
-    try { localStorage.setItem(STORAGE_KEY, language); } catch { /* private mode */ }
+    try { storageSet(STORAGE_KEY, language); } catch { /* private mode */ }
     window.layeriveI18n?.setLanguage(language);
   }, [language]);
 

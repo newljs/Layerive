@@ -29,9 +29,9 @@
 | image | 至多 3 项；值为同项目图片 ID，不接受模型 URL / 本地路径 / Base64；不能选择主图自身，无默认值 |
 | workflow.vision | 可选的视觉规划指令；宿主追加有序图片说明、参数及严格 applicable / edit_prompt JSON 契约 |
 | workflow.prompt | 图片编辑约束；宿主追加参数和视觉规划；不执行模板代码、脚本、表达式或任意网络请求 |
-| workflow.output | format 为 png/jpeg/webp，transparent 为布尔值（true 必须 PNG），dimensions 为 any/source |
+| workflow.output | format 为 png/jpeg/webp，transparent 为布尔值（true 必须 PNG），dimensions 为 any/source/preserve |
 
-流程固定为输入/模型能力校验 → 原图与可选参考图规范化 → 可选视觉规划 → 原图片适配器 → Sharp 输出校验/转码 → 原版本事务。图片按原图、字段顺序参考图排列；视觉规划拒绝或不合法时不调用图片模型。source 尺寸规则要求结果宽高等于规范化原图，尺寸不符直接失败，不自动拉伸；transparent=true 同时验证足量透明像素与可见像素；false 拒绝任何 Alpha <250 的明显透明像素，避免把空透明图或异常透明背景作为上色成功结果。当前校验不判断图片语义质量。
+流程固定为输入/模型能力校验 → 原图与可选参考图规范化 → 可选视觉规划 → 原图片适配器 → Sharp 输出校验/转码 → 原版本事务。图片按原图、字段顺序参考图排列；视觉规划拒绝或不合法时不调用图片模型。source 要求模型输出宽高等于规范化原图。preserve 让宿主按主图选择模型尺寸、校验输出比例并恢复原始宽高，再执行声明式格式和透明度校验。transparent=true 同时验证足量透明像素与可见像素；false 拒绝任何 Alpha <250 的明显透明像素，避免把空透明图或异常透明背景作为上色成功结果。当前校验不判断图片语义质量。
 
 `GET /api/plugins` 为声明式条目额外返回 `kind: recipe` 与 `ui`（无 workflow 提示词）。新增 `errors` 数组报告启动时被跳过的目录；无效 JSON、字段、重复 ID/operation/route 被隔离，不阻断原有插件。根目录缺失/不可读同样记录 errors，保留九项代码插件可用。只读取固定资源目录中的普通子目录及 ≤64KB 的普通 plugin.json，拒绝符号链接，不动态导入 JS。目录变更需重启；界面的重试按钮仅重新获取当前服务清单。
 
@@ -39,7 +39,7 @@
 
 通用表单支持项目素材选择和静态图片上传，上传复用 referenceOnly 路径，保持主图/封面不变。上传素材沿用现有 fusion_reference 存储类型，执行后的输入关系使用 plugin_reference。任务 JSON 在 `recipe.fields` 只保存普通参数，图片 ID 单独放在 `recipe.referenceImageIds`；复制/导入会重映射该字段，输入关系仍用 version_inputs。表单内可查看进度/取消，关闭表单不会取消任务，可在对话中继续取消；保持面板打开时失败/取消保留填写内容，成功后自动关闭。当前通用表单参数仅存在组件会话中，关闭或刷新后回到默认值，不宣称持久化草稿；运行中任务仍可在刷新后恢复轮询，已保存结果可在缺少插件时查看（名称回退 operation）。
 
-`layerive.colorize` 1.1.0 提供三种互斥模式：黑白/褪色照片上色（默认，支持自然/复古风格和颗粒保留）、未上色线稿上色（柔和/鲜艳配色）、彩色照片转深色线条白底线稿（简洁/丰富细节）。补充说明适用于全部模式；色彩参考图仅在前两种上色模式可用。表单按模式显隐参数，服务端只保存/发送当前模式参数；切换到转线稿时，即使组件保留先前选中的参考图，也不将其作为模型输入或版本关系。视觉模型按选定模式判断适用并规划，拒绝或无效方案不调用图片模型；输出约束保留身份、结构、构图与必要细节。未知历史原色由模型推断，不承诺还原真实原色，也不保证线稿语义质量。生成数量/尺寸使用当前工作台模型参数，输出固定 PNG、非透明；沿用 `recipe_colorize` 操作类型与既有 API 路径，旧记录可继续读取。
+`layerive.colorize` 1.2.0 提供三种互斥模式：黑白/褪色照片上色（默认，支持自然/复古风格和颗粒保留）、未上色线稿上色（柔和/鲜艳配色）、彩色照片转深色线条白底线稿（简洁/丰富细节）。补充说明适用于全部模式；色彩参考图仅在前两种上色模式可用。表单按模式显隐参数，服务端只保存/发送当前模式参数；切换到转线稿时，即使组件保留先前选中的参考图，也不将其作为模型输入或版本关系。视觉模型按选定模式判断适用并规划，拒绝或无效方案不调用图片模型；输出约束保留身份、结构、构图与必要细节。未知历史原色由模型推断，不承诺还原真实原色，也不保证线稿语义质量。生成数量使用当前工作台模型参数，最终保留原图宽高，输出固定 PNG、非透明；沿用 `recipe_colorize` 操作类型与既有 API 路径，旧记录可继续读取。
 
 ## 文件与职责
 
@@ -52,7 +52,8 @@
 | server/plugins/recipes/*/plugin.json | 独立的 JSON 插件声明；当前包含 colorize |
 | server/plugins/host.mjs | 项目/任务范围内的服务接口；凭据留在宿主模型快照中 |
 | server/plugins/{local-edit,remove-element,extract-asset,fusion}.mjs | 操作输入校验、规划与结果要求 |
-| server/plugins/{edit-text,remove-background,remove-watermark,outpaint,enhance}.mjs | 文字规划与输出快照、透明主体校验、水印规划、扩图及清晰度提示词 |
+| server/plugins/{edit-text,remove-background,remove-watermark,outpaint,enhance}.mjs | 文字规划与输出快照、透明主体校验、水印规划、扩图提示词及清晰度增强提示词 |
+| server/edit-canvas.mjs | 主图画幅适配、实际宽高比校验与原尺寸恢复 |
 | server/plugins/preserve-output.mjs | 请求宿主执行单区或多区像素保护的共用后处理 |
 | server/index.mjs | HTTP、材料文件、模型适配/重试、任务生命周期、SQLite 事务和版本发布 |
 | src/plugins/catalog.ts、registry.ts | 清单读取、工作台面板/按钮定义、历史任务类型映射 |
@@ -72,6 +73,7 @@
 | operation / route | 持久化操作类型 / 兼容路由名；注册时都必须唯一 |
 | requirements | image 为所需基础图片能力数组；vision 为插件是否包含需要视觉模型的流程（删除元素的 text 场景例外，不需要视觉配置）；multipleImages 描述多图条件 |
 | timeoutMs | 单任务总超时，包括规划、生成、后处理 |
+| preserveCanvas | 为 true 时由宿主按原画布准备模型输入，并在插件后处理前恢复原始宽高 |
 | create(host, input) | 校验请求，返回 host.generation(request, state)；此阶段不得调用远程模型 |
 | taskInput(state) | 返回可持久化的初始阶段/文本元数据；禁止图片字节、Base64、密钥和模型配置对象 |
 | prepare(host, sourceImage, state) | 在任务 AbortSignal 下规划，返回 image、prompt，可附 inputs、outputMetadata 和后处理数据 |
@@ -83,8 +85,8 @@
 1. 解析插件、验证项目与维护状态，运行 create。
 2. 检查图片模型能力并规范化参数，补建首次上传版本，写消息与任务。
 3. 在共用 AbortController 下运行 prepare；失败或拒绝则停止，不调用图片模型。
-4. 宿主按原有图片协议、并发、限流重试和候选图规则生成。
-5. 对每张输出运行 processOutput，随后检查取消状态。
+4. 需要保留原画布时，宿主按主图比例选择模型尺寸，日日新将主图和参考图各自整幅对齐，不额外补边。宿主按图片协议、并发、限流重试和候选图规则生成。
+5. 对保留画布的输出校验实际比例，拒收明显改变比例的候选。恢复原尺寸后运行 processOutput，随后检查取消状态。
 6. 宿主写文件、事务发布版本/输出/输入关系及支持的输出元数据、更新项目指针与任务。
 
 prepare 返回的 image 沿用模型适配层输入形式。双图使用主图对象的 referenceImages 数组；顺序固定为主图、参考图，不能丢弃参考图静默降级。inputs 为附加版本关系数组，例如 [{ imageId, role: 'fusion_reference' }]；宿主再次验证图片属于当前项目后写入，source 关系由宿主自动写入。

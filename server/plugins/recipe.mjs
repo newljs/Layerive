@@ -38,7 +38,7 @@ export function validateRecipe(recipe) {
   if (!word(workflow?.prompt) || workflow.prompt.length > 12000 ||
     (workflow.vision !== undefined && (!word(workflow.vision) || workflow.vision.length > 12000)) ||
     !plain(workflow.output) || !['png', 'jpeg', 'webp'].includes(workflow.output.format) ||
-    !['any', 'source'].includes(workflow.output.dimensions) ||
+    !['any', 'source', 'preserve'].includes(workflow.output.dimensions) ||
     typeof workflow.output.transparent !== 'boolean') fail('workflow');
   if (workflow.output.transparent && workflow.output.format !== 'png') fail('transparent output requires PNG');
   if (!requirements || requirements.vision !== Boolean(workflow.vision) ||
@@ -75,7 +75,7 @@ export function createRecipePlugin(definition) {
   const recipe = validateRecipe(structuredClone(definition));
   const failInput = host => field => { throw host.httpError(400, 'plugin.invalidInput', '插件参数无效：' + field, { field }); };
   return {
-    ...recipe, kind: 'recipe',
+    ...recipe, kind: 'recipe', preserveCanvas: recipe.workflow.output.dimensions === 'preserve',
     create(host, input) {
       const values = normalizeFields(recipe, input.fields ?? {}, failInput(host));
       const source = host.imageOrThrow(host.projectId, input.imageId);
