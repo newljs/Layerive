@@ -11,7 +11,7 @@ Start from a prompt or an image, edit on the canvas, and pick up from any versio
 [![Release](https://img.shields.io/github/v/release/newljs/Layerive)](https://github.com/newljs/Layerive/releases/latest)
 [![License](https://img.shields.io/badge/license-LGPL--3.0--or--later-6d55f7)](LICENSE)
 
-**[Download](#download) · [Quick start](#quick-start)** · [What it does](#what-it-does) · [Supported models](#supported-models) · [More tools](#more-tools) · [FAQ](#faq)
+**[Download](#download) · [Quick start](#quick-start)** · [What it does](#what-it-does) · [Local tools](#local-tools) · [Version tools](#version-tools) · [Supported models](#supported-models) · [More tools](#more-tools) · [FAQ](#faq)
 
 **English** · [简体中文](README.md)
 
@@ -53,7 +53,7 @@ Select an area and edit it using a prompt or reference image. You can also repla
 
 ### Branch and compare versions
 
-Continue from any earlier version, or compare two images side by side or with a slider.
+Continue from any earlier version. Compare images side by side or with a slider, then use [Version tools](#version-tools) to spot changes and combine your favorite parts of different versions.
 
 </td>
 <td width="62%">
@@ -128,6 +128,49 @@ services:
 
 The demo model works without an API key. Regional editing, text editing, and fusion also require a vision model that accepts images.
 
+## Local tools
+
+Upload or paste an image and select **Local tools** at the left of the canvas toolbar. No model or API key is required. Combine edits across panels, then download the result or save it as a new project version.
+
+[![Crop in Local tools with a tool rail, draggable selection and controls for aspect ratio and pixel coordinates](docs/assets/local-tools-en.png)](docs/assets/local-tools-en.png)
+
+Hold **M** or the comparison button to see the original. Release to return to your edit. Press **Ctrl / ⌘ + Z** to undo, or add **Shift** to redo. Select the format, dimensions and file size summary at the bottom to open export settings. Closing the editor clears undo history.
+
+| Panel | What you can do |
+| --- | --- |
+| Crop, Resize & rotate | Choose a ratio, drag the edges to resize, or drag inside to move. Use arrow keys for fine adjustments. Resizing the crop resets output dimensions. Moving it preserves them. Resize by dimensions or percentage, rotate or flip. |
+| Color & background | Adjust brightness, contrast and saturation. Fill transparent areas or replace a solid background by matching edge-connected pixels to the top-left color. |
+| Redact | Move or resize each selection, switch between mosaic and solid black, or press Delete to remove it. Use solid black for sensitive details and check the exported image before sharing. The project retains the original. |
+| Text & watermark | Add text and an image watermark together. Adjust size and opacity. Drag a non-tiled layer’s outline to position it and release to update the preview. Uploaded watermarks stay in the project. |
+| Compress & convert | Choose PNG, JPEG or WebP, set a file size limit and check the actual output size. JPEG fills transparency with white. A size limit may reduce the PNG color palette. |
+
+Input and output images support up to 24 megapixels and 16,384 pixels per side. If the file cannot fit the limit, reduce the dimensions or raise the limit.
+
+## Version tools
+
+To try these tools without setting up a model, upload two images to the same project. Select the image you want to build on, then open **Version tools** below **History** on the left or choose **Compare → Differences** on the canvas. All four tools run locally without an API key.
+
+Pick a reference from the filmstrip. The swap button reverses the pair. Restoration takes pixels from the reference and saves a new version of the current image. Use **Heatmap** to spot edits, then switch to **Split** and drag the divider to inspect them. Double-click to center it. Switching views keeps the selection and zoom position.
+
+Hold **M** to see the reference, or the original base while merging. Drag the selection handles to resize, use arrow keys to nudge, or press **Delete** to clear. While merging, use **[** and **]** to resize the brush. Press **Ctrl / ⌘ + Z** to undo, or add **Shift** to redo.
+
+**Suppose you updated a poster headline and the price changed too.** Here's how to keep the new headline and restore the original price.
+
+1. Keep the new poster on the canvas and choose the earlier one as the **Reference**. The heatmap shows smaller changes in yellow and larger changes in red. If the images don't line up, open **Align reference** to adjust the scale and position.
+2. Drag a box around the price and check the two close-ups. Choose **Restore inside**. To keep only the edits inside the box, choose **Restore outside** instead.
+3. Review the result in **Restore & merge**, then choose **Save new version**. Layerive saves a PNG at the current image's dimensions and keeps earlier versions available for editing.
+
+[![A selection around the poster price, with reference and current close-ups and separate change percentages for the whole image, inside and outside the selection](docs/assets/version-tools-en.png)](docs/assets/version-tools-en.png)
+
+| Panel | What else you can do |
+| --- | --- |
+| Differences | Raise the threshold to ignore slight color changes. Select a region to see the percentage of pixels that changed overall, inside the box and outside it. |
+| Restore & merge | Brush along an outline to restore details. Switch references to combine several versions. Adjust radius, hardness and opacity, preview the reference overlay, and undo or redo strokes. |
+| Export sheets | Download a before-and-after pair, a timeline of the current branch, or a grid of all candidates in the current version. Each layout needs at least two images and exports a PNG on white. |
+| Find duplicates | Scan the project, compare other images with the current one, or compare candidates within a version. SHA-256 identifies identical files. Thumbnail comparisons estimate visual similarity. Select a pair to inspect differences. Nothing is deleted automatically. |
+
+Difference analysis and merging support up to 24 megapixels per image. Analysis also limits each side to 16,384 pixels. Restoration affects only the overlapping area. Save before refreshing the page to avoid losing brush strokes.
+
 ## Supported models
 
 - **Image models** include GPT Image, Nano Banana, SenseNova, Grok Imagine, Seedream, Qwen-Image, FLUX, and compatible endpoints. [Model IDs and setup (Chinese)](docs/model-providers.md)
@@ -149,7 +192,18 @@ The demo model works without an API key. Regional editing, text editing, and fus
 
 Open **Workflows** from the main navigation. Pick a template or save a sequence of 1–10 steps. For example, choose the longest edge and output format for compression, save, then choose **Use** and add 1–50 pictures. Try the first image before processing the rest. If you enable automatic start, selecting, dropping or pasting files starts the whole batch.
 
-**Run history** lets you inspect intermediate images, retry failed steps and download completed results as a ZIP. Files are stored locally, separate from projects, and included in full backups. Deleting a run removes its files. Resizing, grayscale and plain SVG tracing work locally. Text recognition and AI edits use your selected models and may incur charges.
+Filter the library by category or select **Local only** for workflows that need no model. Changes to options, models and output formats on the run page apply to that batch only. In manual mode, click a thumbnail to preview it and use the up arrow to put your trial image first.
+
+Search **Run history** by name, status or format. Open a run to filter failed images, inspect intermediate images, retry failed steps and download completed results as a ZIP. Files are stored locally, separate from projects, and included in full backups. Deleting a run removes its files. Resizing, grayscale and plain SVG tracing work locally. Text recognition and AI edits use your selected models and may incur charges.
+
+### E-commerce images
+
+Open **Workflows → E-commerce**. Choose **Use** to adjust just this batch or **Edit** to save a reusable workflow.
+
+- **Product posters** combine each image with a shared headline (up to 24 characters) and optional subtitle (up to 48). Choose from three palettes. The 1200 × 1600 layout runs locally.
+- **Batch virtual try-on** takes one shared model photo and 1–50 garments, or one garment and 1–50 model photos. Use centered single-person photos, a vision model and an editor that accepts two images. Automatic start waits for both inputs. Try one pair before continuing.
+- **Batch cutouts** preserve the original size in transparent PNGs. **White-background photos** produce 1024 × 1024 JPEGs. Both require vision and transparent PNG editing.
+- **Studio product photos** and **Lifestyle product photos** use an image editor to produce 1600 × 1600 images with optional scene instructions. Check designs, colors, branding and packaging text before publishing.
 
 ## Where your data lives
 

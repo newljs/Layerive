@@ -1,4 +1,14 @@
 export default {
+  // Keep the bilingual dictionaries cacheable across application updates.
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'locales', test: /[\\/]src[\\/]i18n[\\/](zh-CN|en-US)\.ts$/ }],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

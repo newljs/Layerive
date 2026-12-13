@@ -15,10 +15,15 @@ const local = { name: '旋转缩放', auto: true, steps: [step('rotate', '90'), 
 test('workflow catalog validates combinations and every shipped template', () => {
   for (const spec of templates) {
     const steps = spec.steps.map((type, i) =>
-      step(type, spec.values?.[i] || (type === 'prompt' ? 'test' : Object.keys(nodes[type].choices)[0])),
+      type === 'poster'
+        ? { ...step(type, 'coral'), headline: '新品' }
+        : step(type, spec.values?.[i] || (type === 'prompt' ? 'test' : Object.keys(nodes[type].choices)[0])),
     );
     assert.equal(problem({ ...local, format: spec.format, steps }), null);
   }
+  assert.equal(problem({ ...local, steps: [step('poster', 'forest')] }), 'poster');
+  assert.equal(problem({ ...local, steps: [step('outfit', 'model'), step('outfit', 'garment')] }), 'outfit');
+  assert.equal(problem({ ...local, steps: [{ ...step('product', 'scene'), instruction: 12 }] }), 'invalid');
   assert.equal(problem({ ...local, steps: [step('ocr')] }), 'ocr');
   assert.equal(problem({ ...local, steps: [step('vector', 'auto')] }), 'vector');
   assert.equal(problem({ ...local, steps: [step('constructor')] }), 'invalid');
@@ -49,10 +54,16 @@ test(
       failAt = 0,
       block,
       transparent = false;
+    let lastEdit,
+      lastVision,
+      applicable = true;
     const provider = http.createServer(async (req, res) => {
-      for await (const chunk of req) void chunk;
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/v1/images/edits') {
+        lastEdit = body;
         calls++;
         if (calls === failAt) {
           res.statusCode = 400;
@@ -61,8 +72,10 @@ test(
         await block;
         return res.end(JSON.stringify({ data: [{ b64_json: (transparent ? square : png).toString('base64') }] }));
       }
+      lastVision = body.toString();
       const content = JSON.stringify({
-        applicable: true,
+        applicable,
+        intent: 'try on',
         edit_prompt: 'colorize',
         keep_subjects: ['product'],
         segments: [{ text: '工作流', color: '#ffffff', rect: { x: 10, y: 10, width: 70, height: 20 } }],
@@ -113,7 +126,9 @@ test(
     async function send(route, data, status = 200, method = 'POST') {
       const res = await fetch(
         base + route,
-        data === undefined ? {} : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
+        data === undefined
+          ? {}
+          : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
       );
       const json = await res.json();
       assert.equal(res.status, status, JSON.stringify(json) + ' ' + logs.slice(-600));
@@ -160,6 +175,18 @@ test(
     assert.equal((await sharp([...files.values()][0]).metadata()).format, 'webp');
     await send(batch + '/start', {}, 409);
     await send(batch + '/files/9/0/png', undefined, 404);
+    const sale = await draft(
+      {
+        ...local,
+        steps: [{ ...step('poster', 'night'), headline: '夏季新品 <A&B>', subtitle: '新品上市' }],
+        format: 'jpeg',
+      },
+      2,
+    );
+    await finish(sale);
+    const poster = await sharp(await binary(sale + '/files/1/2/jpeg')).metadata();
+    assert.deepEqual([poster.width, poster.height, poster.format], [1200, 1600, 'jpeg']);
+    await send(sale + '/inputs', { ...input, role: 'reference' }, 400);
     const ai = { ...local, steps: [step('prompt', 'fix'), step('enhance')] };
     await send('/workflow-runs', ai, 400);
     const baseUrl = 'http://127.0.0.1:' + provider.address().port + '/v1';
@@ -218,7 +245,50 @@ test(
     await waitState('canceled');
     await finish(paused, 'completed', 'resume');
     await finish(await draft({ ...ai, steps: [step('colorize', 'natural'), step('enhance')] }));
+    const red = await sharp({ create: { width: 96, height: 96, channels: 3, background: '#ee5555' } })
+      .png()
+      .toBuffer();
+    const shared = { role: 'reference', name: 'shared.png', data: red.toString('base64') };
+    let outfit;
+    for (const mode of ['model', 'garment']) {
+      outfit = await draft({ ...local, steps: [step('outfit', mode)], format: 'png' }, 2);
+      assert.equal((await send(outfit + '/start', {}, 400)).code, 'workflow.reference');
+      const uploaded = await send(outfit + '/inputs', shared);
+      assert.equal(uploaded.count, 2);
+      assert.equal(uploaded.referenceName, shared.name);
+      assert.deepEqual(await binary(outfit + '/files/reference/0/png'), red);
+      await send(outfit + '/inputs', shared, 409);
+      await finish(outfit, 'trial', 'trial');
+      const ordered = mode === 'model' ? [red, png] : [png, red];
+      const positions = ordered.map((buf) => lastEdit.indexOf(buf));
+      assert.ok(positions[0] >= 0 && positions[1] > positions[0], JSON.stringify(positions));
+      const vision = ordered.map((buf) => lastVision.indexOf(buf.toString('base64')));
+      assert.ok(vision[0] >= 0 && vision[1] > vision[0], JSON.stringify(vision));
+      const beforeReject = calls;
+      applicable = false;
+      const denied = await finish(outfit, 'partial', 'resume');
+      assert.equal(denied.items[1].error, 'fusion.notApplicable');
+      assert.equal(calls, beforeReject);
+      applicable = true;
+      await finish(outfit, 'completed', 'retry');
+      assert.equal(readZip(await binary(outfit + '/zip')).size, 2);
+    }
+    for (const value of ['scene', 'studio']) {
+      const product = await draft({
+        ...local,
+        steps: [{ ...step('product', value), instruction: '蓝色台面' }],
+        format: 'jpeg',
+      });
+      await finish(product);
+      assert.match(lastEdit.toString(), /蓝色台面/);
+      assert.match(lastEdit.toString(), value === 'studio' ? /棚拍主图/ : /生活场景图/);
+      const meta = await sharp(await binary(product + '/files/0/2/jpeg')).metadata();
+      assert.deepEqual([meta.width, meta.height], [1600, 1600]);
+    }
     transparent = true;
+    const cutout = await draft({ ...local, steps: [step('remove')], format: 'png' });
+    await finish(cutout);
+    assert.ok((await sharp(await binary(cutout + '/files/0/2/png')).metadata()).hasAlpha);
     await finish(
       await draft({
         ...local,
@@ -234,6 +304,8 @@ test(
     assert.equal((await send('/projects')).projects.length, 0);
     const backup = await binary('/backup');
     const entries = readZip(backup);
+    const reference = [...entries].find(([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(red));
+    assert.ok(reference);
     const asset = [...entries].find(([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(svg));
     assert.ok(asset);
     const restore = (bytes) =>
@@ -253,6 +325,8 @@ test(
     assert.equal(child.exitCode, 75);
     await boot();
     assert.deepEqual(await binary(vector + '/files/0/2/svg'), svg);
+    assert.equal((await send(outfit)).referenceName, shared.name);
+    assert.deepEqual(await binary(outfit + '/files/reference/0/png'), red);
     transparent = false;
     block = new Promise((resolve) => {
       release = resolve;

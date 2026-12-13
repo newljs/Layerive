@@ -1,4 +1,5 @@
 import type { Workflow, WorkflowRun, WorkflowSummary } from './types';
+import type { BasicOptions, LayerBounds } from './basicTools/types';
 import { imagePluginForOperation } from './plugins/catalog';
 import type { ImagePluginManifest, ModelMove } from './types';
 import { tf } from './i18n';
@@ -16,14 +17,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
   });
-  const payload = await response.json().catch(() => ({}));
+  await checkResponse(response);
+  return response.json().catch(() => ({})) as Promise<T>;
+}
+
+async function checkResponse(response: Response) {
   if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
     const status = response.status;
     const serverText: string = payload.error || tf('api.requestFailed', '请求失败', { status });
     // 服务端错误码化后按 err.<code> 取词；字典缺码时回退服务端原文（含旧版纯文本）。
     throw new ApiError(payload.code ? tf(`err.${payload.code}`, serverText, payload.params) : serverText, status, payload.code);
   }
-  return payload as T;
 }
 
 function downloadFile(url: string) {
@@ -58,6 +63,19 @@ export type VectorResult = {
 };
 
 export const api = {
+  previewBasic: async (id: string, imageId: string, options: BasicOptions, signal: AbortSignal) => {
+    const response = await fetch(`/api/projects/${id}/basic-tools/preview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ imageId, options }),
+    });
+    await checkResponse(response);
+    const bounds: LayerBounds = JSON.parse(response.headers.get('X-Layerive-Bounds') || '{}');
+    return { blob: await response.blob(), bounds };
+  },
+  saveBasic: (id: string, imageId: string, options: BasicOptions) =>
+    request<{taskId: string}>(`/api/projects/${id}/basic-tools/save`, { method: 'POST', body: JSON.stringify({ imageId, options }) }),
+  mergeVersions: (id: string, imageId: string, strokes: import('../server/version-pixels.mjs').Stroke[]) =>
+    request<{taskId: string; status: 'generating'}>(`/api/projects/${id}/version-merge`, { method: 'POST', body: JSON.stringify({ imageId, strokes }) }),
   vectorUrl: (id: string, imageId: string) => `/api/projects/${id}/vectors/${imageId}`,
   savedVectorText: (id: string, imageId: string, signal: AbortSignal) =>
     request<{ lines: VectorLine[] }>(`/api/projects/${id}/vectors/${imageId}?text=1`, { signal }),
@@ -158,8 +176,8 @@ export const workflowApi = {
   save: (flow: Workflow) => workflowPost<Workflow>(flow.id ? workflowPath + '/' + flow.id : workflowPath, flow),
   delete: (id: string, isRun = false) => request((isRun ? runPath : workflowPath) + '/' + id, { method: 'DELETE' }),
   create: (flow: Workflow) => workflowPost<WorkflowRun>(runPath, flow),
-  upload: async (id: string, file: File) => workflowPost<WorkflowRun>(runPath + '/' + id + '/inputs', {
-    name: file.name, data: await readFileAsDataUrl(file),
+  upload: async (id: string, file: File, role?: 'reference') => workflowPost<WorkflowRun>(runPath + '/' + id + '/inputs', {
+    name: file.name, data: await readFileAsDataUrl(file), role,
   }),
   get: (id: string) => request<WorkflowRun>(runPath + '/' + id),
   act: (id: string, action: string, index?: number) => workflowPost<WorkflowRun>(runPath + '/' + id + '/' + action, { index }),

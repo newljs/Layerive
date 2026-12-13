@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
 import { useLanguage } from './i18n';
 
-export function ScrollableImageTools({ children }: { children: ReactNode }) {
+export function ScrollableImageTools({ children, pinned }: { children: ReactNode; pinned: ReactNode }) {
   const { t } = useLanguage();
   const shellRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLElement>(null);
@@ -15,7 +15,7 @@ export function ScrollableImageTools({ children }: { children: ReactNode }) {
     const track = trackRef.current!;
     const update = () => {
       // Measure against the full shell so adding arrows cannot keep overflow stuck on.
-      const overflow = track.scrollWidth + 8 > shell.clientWidth;
+      const overflow = track.scrollWidth + 8 > shell.clientWidth - (shell.firstElementChild?.clientWidth ?? 0);
       const next = {
         overflow,
         left: overflow && menu.scrollLeft > 1,
@@ -35,6 +35,7 @@ export function ScrollableImageTools({ children }: { children: ReactNode }) {
     };
     const resize = new ResizeObserver(update);
     resize.observe(shell);
+    resize.observe(shell.firstElementChild!);
     resize.observe(menu);
     resize.observe(track);
     menu.addEventListener('scroll', update, { passive: true });
@@ -56,6 +57,7 @@ export function ScrollableImageTools({ children }: { children: ReactNode }) {
   };
 
   return <div ref={shellRef} className={`canvas-edit-toolbar${edges.overflow ? ' has-overflow' : ''}`}>
+    <div className="canvas-pinned">{pinned}</div>
     <button type="button" className="canvas-tools-scroll" hidden={!edges.overflow} disabled={!edges.left} aria-label={t('ws.toolsScrollLeft')} title={t('ws.toolsScrollLeft')} onClick={() => scroll(-1)}><Icon name="left" size={17} /></button>
     <nav ref={menuRef} className="canvas-edit-menu" aria-label={t('ws.imageEditTools')} data-scroll-left={edges.left} data-scroll-right={edges.right} onFocusCapture={event => {
       const menu = menuRef.current!;

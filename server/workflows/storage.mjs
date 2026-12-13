@@ -7,14 +7,20 @@ import { httpError } from '../http-request.mjs';
 import { issues, problem } from './catalog.mjs';
 
 export const flowRoot = path.join(DATA_ROOT, 'workflows');
-export const validId = (value) => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+export const validId = (value) =>
+  typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
 export function spec(input) {
   const issue = problem(input);
   if (issue) throw httpError(400, 'workflow.' + issue, issues[issue]);
   const model = (id) => (typeof id === 'string' ? id.slice(0, 200) : '');
   return {
     name: input.name.trim(),
-    steps: input.steps.map(({ type, value }) => ({ type, value })),
+    steps: input.steps.map(({ type, value, headline, subtitle, instruction }) => ({
+      type,
+      value,
+      ...(type === 'poster' && { headline: headline.trim(), subtitle: subtitle?.trim() || '' }),
+      ...(type === 'product' && instruction?.trim() && { instruction: instruction.trim() }),
+    })),
     format: input.format,
     auto: input.auto === true,
     modelId: model(input.modelId),
@@ -86,6 +92,7 @@ export function summary(run) {
 export function publicRun(run) {
   return {
     ...summary(run),
+    referenceName: run.reference?.name,
     items: run.items.map(({ name, status, error, files }) => ({
       name,
       status,
@@ -109,8 +116,17 @@ export function verifyWorkflowAssets(database, root, required) {
     if (!validId(row.id) || run.id !== row.id || !Array.isArray(run.items) || run.items.length > 50)
       throw new Error('Invalid workflow run');
     const flow = spec(run.flow);
+    const outfit = flow.steps.some((s) => s.type === 'outfit');
+    if (run.reference) {
+      const { name, png } = run.reference;
+      if (!outfit || typeof name !== 'string' || !validId(png?.id) || !Number.isSafeInteger(png.size) || png.size <= 0)
+        throw new Error('Invalid outfit reference');
+      required(root, 'data/workflows/', row.id + '/' + png.id, png.size);
+    } else if (outfit && run.status !== 'draft') throw new Error('Missing outfit reference');
     const length = flow.steps.length + (flow.format.startsWith('svg') ? 1 : 2);
-    if (!['draft', 'running', 'trial', 'paused', 'canceled', 'interrupted', 'partial', 'completed'].includes(run.status))
+    if (
+      !['draft', 'running', 'trial', 'paused', 'canceled', 'interrupted', 'partial', 'completed'].includes(run.status)
+    )
       throw new Error('Invalid workflow status');
     for (const item of run.items) {
       if (

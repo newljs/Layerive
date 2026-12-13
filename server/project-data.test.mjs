@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createZip } from './zip.mjs';
 import { makeDemoPng } from './png.mjs';
+import sharp from 'sharp';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -99,6 +100,109 @@ test('project import validates archive paths and remaps self-contained data', { 
     const backup = await fetch(base + '/api/backup');
     assert.equal(backup.status, 200);
     assert.ok(Buffer.from(await backup.arrayBuffer()).includes(Buffer.from('.png.svg')));
+  });
+
+  await t.test('local merges preserve exact pixels, input links and archives without using models', async () => {
+    const created = await post('/projects', { name: 'Merge' }, 201);
+    const project = '/projects/' + created.project.id;
+    const upload = async background => {
+      const png = await sharp({ create: { width: 20, height: 10, channels: 4, background } }).png().toBuffer();
+      return (await post(project + '/images', { data: png.toString('base64'), mimeType: 'image/png' }, 201)).project.currentImageId;
+    };
+    const imageId = await upload('#010203'), red = await upload('#ff0000'), green = await upload('#00ff00');
+    const stroke = { id: red, scale: 1, dx: 0, dy: 0, opacity: 1, hardness: 1, radius: .2, rect: [0, 0, .25, 1], outside: false };
+    const input = { imageId, strokes: [stroke, { ...stroke, id: green, rect: undefined, points: [.5,.5] }] };
+    const merge = project + '/version-merge';
+    await post(merge, { imageId, strokes: [{ ...stroke, id: imported.images[0].id }] }, 404);
+    await post(merge, { imageId, strokes: [] }, 422);
+    async function finish(task) {
+      for(let i=0;i<150;i++) {
+        const state = await (await fetch(base + '/api' + project + '/tasks/' + task.taskId)).json();
+        if(state.status !== 'generating') return state.status;
+        await pause(30);
+      }
+      assert.fail('merge timed out');
+    }
+    const cancel = await post(merge,input,202);
+    await post(project + '/tasks/' + cancel.taskId + '/cancel',{},200);
+    assert.equal(await finish(cancel),'canceled');
+    assert.equal(await finish(await post(merge,{imageId,strokes:[{...stroke,dx:1}]},202)),'failed');
+    assert.equal((await (await fetch(base + '/api' + project)).json()).versions.length,0);
+    assert.equal(await finish(await post(merge,input,202)),'success');
+    const saved = await (await fetch(base + '/api' + project)).json();
+    assert.equal(saved.versions.length,2);
+    const raw = await sharp(Buffer.from(await (await fetch(base + saved.versions[0].outputs[0].url)).arrayBuffer())).raw().toBuffer();
+    const pixel = (x,y) => [...raw.subarray((20*y+x)*4,(20*y+x+1)*4)];
+    assert.deepEqual(pixel(0,0),[255,0,0,255]);
+    assert.deepEqual(pixel(10,5),[0,255,0,255]);
+    assert.deepEqual(pixel(19,9),[1,2,3,255]);
+    const copy = await post(project + '/duplicate',{},201);
+    const zip = await (await fetch(base + '/api' + project + '/export')).arrayBuffer();
+    const restored = await post('/projects/import',{data:Buffer.from(zip).toString('base64')},201);
+    for(const item of [saved,copy,restored]) {
+      const [version,parent] = item.versions;
+      assert.equal(version.operation,'version_merge');
+      assert.equal(version.parentVersionId,parent.id);
+      assert.equal(version.inputs.length,3);
+      assert.equal(version.inputs[0].id,parent.selectedImageId);
+      assert.equal(item.messages.find(m=>m.type==='result').content.outputImageIds[0],version.selectedImageId);
+      assert.equal((await (await fetch(base+'/api/projects/'+item.project.id+'/model-logs')).json()).logs.length,0);
+    }
+  });
+
+  await t.test('basic tools preview and save share encoding, project bounds and cancellation', async () => {
+    const created = await post('/projects', { name: 'Local tools' }, 201);
+    const project = '/projects/' + created.project.id;
+    const url = base + '/api' + project;
+    const upload = async background => {
+      const png = await sharp({ create: { width: 240, height: 120, channels: 4, background } }).png().toBuffer();
+      return (await post(project + '/images', { data: png.toString('base64'), mimeType: 'image/png' }, 201)).project.currentImageId;
+    };
+    const logoId = await upload('#ff0000'), imageId = await upload('#0000ff');
+    const options = {
+      crop: { left: 10, top: 10, width: 100, height: 90 }, angle: 0, flipX: false, flipY: false, masks: [],
+      width: 100, height: 90, brightness: 100, contrast: 100, saturation: 100, bg: 'none', tolerance: 0,
+      color: '#ffffff', format: 'webp', quality: 90, kb: 5, text: null,
+      logo: { id: logoId, size: 20, x: 0, y: 0, opacity: 100, tile: false },
+    };
+    const input = { imageId, options };
+    const save = project + '/basic-tools/save';
+    await post(save, { imageId, options: { ...options, logo: { ...options.logo, id: imported.images[0].id } } }, 404);
+    await post(save, { imageId, options: { ...options, width: -1 } }, 422);
+    const preview = await fetch(url + '/basic-tools/preview', { method: 'POST', body: JSON.stringify(input) });
+    assert.equal(preview.headers.get('content-type'), 'image/webp');
+    assert.deepEqual(JSON.parse(preview.headers.get('x-layerive-bounds')), { logo: { left: 0, top: 0, width: 20, height: 10 } });
+    const expected = Buffer.from(await preview.arrayBuffer());
+    assert.ok(expected.length <= 5*1024);
+    const wait = async id => {
+      for (let i = 0; i < 150; i++) {
+        const state = await (await fetch(url + '/tasks/' + id)).json();
+        if (state.status !== 'generating') return state.status;
+        await pause(30);
+      }
+      assert.fail('basic tools timed out');
+    };
+    const canceled = await post(save, input, 202);
+    await post(project + '/tasks/' + canceled.taskId + '/cancel', {}, 200);
+    assert.equal(await wait(canceled.taskId), 'canceled');
+    assert.equal((await (await fetch(url)).json()).versions.length, 0);
+    const task = await post(save, input, 202);
+    assert.equal(await wait(task.taskId), 'success');
+    const saved = await (await fetch(url)).json();
+    const copy = await post(project + '/duplicate', {}, 201);
+    const zip = await (await fetch(url + '/export')).arrayBuffer();
+    const restored = await post('/projects/import', { data: Buffer.from(zip).toString('base64') }, 201);
+    for (const item of [saved, copy, restored]) {
+      const [version, parent] = item.versions;
+      assert.equal(version.operation, 'basic_tools');
+      assert.equal(version.parentVersionId, parent.id);
+      assert.equal(version.inputs.length, 2);
+      const [out] = version.outputs;
+      assert.equal(out.mimeType, 'image/webp');
+      assert.equal(item.project.currentImageId, out.id);
+      assert.deepEqual(Buffer.from(await (await fetch(base + out.url)).arrayBuffer()), expected);
+    }
+    assert.equal((await (await fetch(url + '/model-logs')).json()).logs.length, 0);
   });
 
   const missing = await post('/projects/import', {

@@ -59,7 +59,7 @@ export const workspacePlugins = {
 } satisfies Record<string, ImagePluginManifest & { Panel: unknown; taskKind: TaskKind; tool: PluginTool }>;
 
 const legacyKinds: Record<string, TaskKind> = {
-  batch_edit: 'batch-edit', batch_generate: 'batch-edit',
+  basic_tools: 'basic-tools', version_merge: 'version-merge', batch_edit: 'batch-edit', batch_generate: 'batch-edit',
 };
 
 export function taskKindForOperation(operation?: string): TaskKind {

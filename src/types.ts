@@ -1,6 +1,6 @@
 import type { Kind as WorkflowKind } from '../server/workflows/catalog.mjs';
 
-export type WorkflowStep = { type: WorkflowKind; value: string };
+export type WorkflowStep = { type: WorkflowKind; value: string; headline?: string; subtitle?: string; instruction?: string };
 export type Workflow = {
   id?: string;
   name: string;
@@ -21,6 +21,7 @@ export type WorkflowSummary = {
   completed: number;
 };
 export type WorkflowRun = WorkflowSummary & {
+  referenceName?: string;
   items: { name: string; status: 'waiting' | 'running' | 'failed' | 'done'; error?: string; files: string[][] }[];
 };
 

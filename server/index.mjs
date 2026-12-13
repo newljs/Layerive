@@ -17,6 +17,8 @@ import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVi
 import { createZip } from './zip.mjs';
 import { body, httpError } from './http-request.mjs';
 import { signVector, validateVector, vectorize } from './vector.mjs';
+import { renderMerge, validateMerge } from './version-merge.mjs';
+import { renderBasic, validateBasic } from './basic-tools.mjs';
 import { createWorkflows } from './workflows/engine.mjs';
 import { positioned, savedLines, vectorTextPrompt } from './vector-text.mjs';
 import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
@@ -386,7 +388,7 @@ function bundle(projectId) {
   }));
   const versions = db.prepare('SELECT * FROM image_versions WHERE project_id = ? AND deleted_at IS NULL ORDER BY version_number DESC').all(projectId).map((row) => {
     const outputs = images.filter((image) => image.versionId === row.id);
-    const inputRows = db.prepare('SELECT image_id FROM version_inputs WHERE version_id = ?').all(row.id);
+    const inputRows = db.prepare("SELECT image_id FROM version_inputs WHERE version_id = ? ORDER BY input_role = 'source' DESC").all(row.id);
     return {
       id: row.id,
       number: row.version_number,
@@ -989,6 +991,98 @@ function ensureUploadVersion(projectId, image) {
     .run(versionId, projectId, versionNumber, image.id, image.created_at || now());
   db.prepare('UPDATE images SET version_id = ? WHERE id = ?').run(versionId, image.id);
   return { ...image, version_id: versionId };
+}
+
+function startVersionMerge(projectId, input) {
+  projectOrThrow(projectId);
+  if (restoreInProgress) throw restoringError();
+  const ids = validateMerge(input);
+  const pathFor = id => projectImagePath(imageOrThrow(projectId, id));
+  const job = { baseFile: pathFor(input.imageId), files: new Map(ids.map(id => [id, pathFor(id)])), strokes: input.strokes };
+  return startLocalRender(projectId, input.imageId, ids, 'version_merge', { strokes: input.strokes }, 'png', signal => renderMerge(job, signal));
+}
+
+async function basicTools(projectId, input, save, res) {
+  projectOrThrow(projectId);
+  if (restoreInProgress) throw restoringError();
+  const image = imageOrThrow(projectId, input?.imageId);
+  const options = input.options;
+  validateBasic(options, image.width, image.height);
+  const logoId = options.logo?.id;
+  const job = { file: projectImagePath(image), options,
+    logoFile: logoId ? projectImagePath(imageOrThrow(projectId, logoId)) : null };
+  if (save) {
+    const ids = logoId && logoId !== image.id ? [logoId] : [];
+    return json(res, 202, startLocalRender(projectId, image.id, ids, 'basic_tools', { options }, options.format, signal => renderBasic(job, signal)));
+  }
+  const controller = new AbortController();
+  if (res.destroyed) return;
+  res.once('close', () => controller.abort());
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const result = await renderBasic(job, controller.signal);
+    if (res.destroyed) return;
+    res.writeHead(200, {
+      'Content-Type': 'image/' + options.format,
+      'Cache-Control': 'no-store',
+      'X-Layerive-Bounds': JSON.stringify(result.bounds),
+    });
+    res.end(result.bytes);
+  } catch (error) {
+    // A newer edit may have already closed this preview and stopped its worker.
+    if (!res.destroyed || !controller.signal.aborted) throw error;
+  } finally { clearTimeout(timer); }
+}
+
+function startLocalRender(projectId, imageId, ids, operation, settings, format, render) {
+  if (db.prepare("SELECT 1 FROM generation_tasks WHERE status='generating' AND (project_id=? OR operation_type IN ('version_merge','basic_tools'))").get(projectId))
+    throw httpError(409, 'vt.busy', '请等待当前任务完成');
+  const taskId = uid(), stamp = now();
+  const snapshot = { inputImageId: imageId, stage: 'compositing', ...settings };
+  db.prepare(`INSERT INTO generation_tasks (id,project_id,operation_type,model_id,model_snapshot_json,params_json,input_json,status,started_at,created_at)
+    VALUES (?,?,?,'local','{}','{}',?,'generating',?,?)`).run(taskId, projectId, operation, JSON.stringify(snapshot), stamp, stamp);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90_000);
+  trackTask(taskId, controller, timer, async () => {
+    const id = uid(), versionId = uid(), relative = 'generated/' + id + '.' + (format === 'jpeg' ? 'jpg' : format);
+    const file = path.join(PROJECTS_ROOT, projectId, relative);
+    try {
+      const { bytes, width, height } = await render(controller.signal);
+      controller.signal.throwIfAborted();
+      await writeFile(file, bytes);
+      controller.signal.throwIfAborted();
+      projectOrThrow(projectId);
+      db.exec('BEGIN');
+      try {
+        const source = ensureUploadVersion(projectId, imageOrThrow(projectId, imageId));
+        const versionNumber = db.prepare('SELECT COALESCE(MAX(version_number),0)+1 AS n FROM image_versions WHERE project_id=?').get(projectId).n;
+        const finished = now();
+        db.prepare(`INSERT INTO image_versions (id,project_id,task_id,parent_version_id,version_number,operation_type,selected_image_id,status,created_at)
+          VALUES (?,?,?,?,?,?,?,'success',?)`).run(versionId, projectId, taskId, source.version_id, versionNumber, operation, id, finished);
+        const link = db.prepare('INSERT INTO version_inputs VALUES (?,?,?)');
+        link.run(versionId, source.id, 'source');
+        for (const ref of ids) link.run(versionId, imageOrThrow(projectId, ref).id, 'reference');
+        db.prepare(`INSERT INTO images (id,project_id,version_id,task_id,source_type,file_path,mime_type,width,height,file_size,created_at)
+          VALUES (?,?,?,?,'edited',?,?,?,?,?,?)`).run(id, projectId, versionId, taskId, relative, 'image/' + format, width, height, bytes.length, finished);
+        const content = { operation, taskId, versionId, versionNumber, outputImageIds: [id], inputImageId: source.id };
+        db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?)').run(uid(), projectId, 'assistant', 'result', JSON.stringify(content), finished);
+        db.prepare("UPDATE generation_tasks SET status='success',finished_at=? WHERE id=?").run(finished, taskId);
+        db.prepare('UPDATE projects SET current_version_id=?,current_image_id=?,cover_image_id=?,updated_at=? WHERE id=?')
+          .run(versionId, id, id, finished, projectId);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    } catch {
+      await rm(file, { force: true }).catch(() => {});
+      const canceled = canceledTasks.has(taskId);
+      const coded = operation === 'basic_tools'
+        ? (canceled ? messageWithCode('已取消本地处理', 'msg.basicCanceled') : messageWithCode('本地处理失败，请检查图片或调整设置', 'msg.basicFailed'))
+        : (canceled ? messageWithCode('已取消版本合并', 'msg.mergeCanceled') : messageWithCode('合并失败，请检查图片尺寸和笔画位置', 'msg.mergeFailed'));
+      db.prepare('UPDATE generation_tasks SET status=?,error_json=?,finished_at=? WHERE id=?')
+        .run(canceled ? 'canceled' : 'failed', JSON.stringify(coded), now(), taskId);
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?)').run(uid(), projectId, 'assistant', canceled ? 'canceled' : 'error', JSON.stringify({ ...coded, taskId, operation }), now());
+    }
+  });
+  return { taskId, status: 'generating' };
 }
 
 async function readSavedVector(image) {
@@ -2226,10 +2320,13 @@ function deleteVersion(projectId, versionId, force) {
       json_extract(t.input_json, '$.parentVersionId') = ? OR
       json_extract(t.input_json, '$.inputImageId') IN (SELECT id FROM images WHERE version_id = ?) OR
       json_extract(t.input_json, '$.fusion.referenceImageId') IN (SELECT id FROM images WHERE version_id = ?) OR
+      json_extract(t.input_json, '$.options.logo.id') IN (SELECT id FROM images WHERE version_id = ?) OR
+      EXISTS (SELECT 1 FROM json_each(t.input_json, '$.strokes') AS stroke
+        JOIN images i ON i.id = json_extract(stroke.value, '$.id') WHERE i.version_id = ?) OR
       EXISTS (SELECT 1 FROM json_each(t.input_json, '$.recipe.referenceImageIds') AS ref
         JOIN images i ON i.id = ref.value WHERE i.version_id = ?)
     ) LIMIT 1
-  `).get(projectId, versionId, versionId, versionId, versionId);
+  `).get(projectId, versionId, versionId, versionId, versionId, versionId, versionId);
   if (inUse) throw httpError(409, 'version.inUse', '该版本仍被运行中的任务使用，请等待任务结束或取消任务');
   if (version.status === 'generating') throw httpError(409, 'version.generating', '该版本仍在生成中，请先取消任务或等待完成');
   const children = db.prepare('SELECT COUNT(*) AS count FROM image_versions WHERE parent_version_id = ? AND deleted_at IS NULL').get(versionId).count;
@@ -2308,6 +2405,8 @@ function remapMessageContent(content, maps) {
 
 function remapTaskInputJson(value, maps) {
   const next = parseJson(value, {});
+  if (Array.isArray(next.strokes)) next.strokes = next.strokes.map(s => ({ ...s, id: maps.images.get(s?.id) || null }));
+  if (next.options?.logo?.id) next.options.logo.id = maps.images.get(next.options.logo.id) || null;
   if (next.recipe?.referenceImageIds) next.recipe = { ...next.recipe, referenceImageIds: Object.fromEntries(
     Object.entries(next.recipe.referenceImageIds).map(([key, id]) => [key, maps.images.get(id) || id])) };
   if (next.inputImageId) next.inputImageId = maps.images.get(next.inputImageId) || next.inputImageId;
@@ -2792,6 +2891,10 @@ const server = http.createServer(async (req, res) => {
       return await withArchiveTransfer(directory => streamZipResponse(res, projectArchiveEntries(project.id, includeImages), path.join(directory, 'project.zip'), `pixelflow-${project.name.length < 24 ? encodeURIComponent(project.name) : project.id.slice(0, 8)}.zip`));
     }
 
+    const basicMatch = pathname.match(/^\/api\/projects\/([^/]+)\/basic-tools\/(preview|save)$/);
+    if (basicMatch && req.method === 'POST') return await basicTools(basicMatch[1], await body(req, 64000), basicMatch[2] === 'save', res);
+    const mergeMatch = pathname.match(/^\/api\/projects\/([^/]+)\/version-merge$/);
+    if (mergeMatch && req.method === 'POST') return json(res, 202, startVersionMerge(mergeMatch[1], await body(req, 2_000_000)));
     const vectorMatch = pathname.match(/^\/api\/projects\/([^/]+)\/vectorize(\/save)?$/);
     if (vectorMatch && req.method === 'POST') {
       const projectId = vectorMatch[1];

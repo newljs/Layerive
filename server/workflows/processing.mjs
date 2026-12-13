@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
+import { poster, productPrompt } from './commerce.mjs';
 import { nodes } from './catalog.mjs';
 import { imagePlugins } from '../plugins/index.mjs';
 import { createPluginHost } from '../plugins/host.mjs';
@@ -36,20 +37,24 @@ export function resolveModels(flow, services) {
   return { config, model, vision };
 }
 
-async function edit(source, step, { config, model, vision }, signal, services) {
+async function edit(source, step, { config, model, vision }, signal, services, reference) {
   // Reuse the trusted plugins without project tasks, messages or version writes.
   const host = createPluginHost(null, config, {
     ...services,
     hasModelCredentials,
     httpError,
-    imageOrThrow: () => source,
+    imageOrThrow: (_, id) => {
+      if (id === source.id) return source;
+      if (reference && id === reference.id) return reference;
+      throw httpError(400, 'workflow.reference', '缺少参考图');
+    },
     updateTaskInput() {},
   }).forTask(null, signal);
   const plugin = imagePlugins.forOperation(
-    { remove: 'remove_background', colorize: 'recipe_colorize', enhance: 'enhance' }[step.type],
+    { outfit: 'fusion', remove: 'remove_background', colorize: 'recipe_colorize', enhance: 'enhance' }[step.type],
   );
   let plan;
-  if (step.type === 'prompt') {
+  if (step.type === 'prompt' || step.type === 'product') {
     const params = services.normalizeGenerationParams(model, { count: 1, outputFormat: 'png', transparent: false });
     const canvas = await services.prepareEditCanvas(
       source,
@@ -57,11 +62,21 @@ async function edit(source, step, { config, model, vision }, signal, services) {
       services.imageOptions(model).sizes,
       services.isSenseNovaImageModel(model),
     );
-    plan = { image: canvas.image, params: { ...params, size: canvas.size }, prepared: { prompt: step.value } };
+    plan = {
+      image: canvas.image,
+      params: { ...params, size: canvas.size },
+      prepared: { prompt: step.type === 'product' ? productPrompt(step) : step.value },
+    };
   } else {
     const photo = ['natural', 'vintage'].includes(step.value);
     const { request, state } = await plugin.create(host, {
       imageId: source.id,
+      ...(reference && {
+        referenceImageId: reference.id,
+        mode: 'outfit',
+        point: { x: 50, y: 50 },
+        instruction: '以图1中唯一的模特为目标，保留模特身份、体态、姿势和背景，只替换图2展示的服装。',
+      }),
       modelId: model.id,
       visionModelId: vision?.id,
       params: { count: 1, outputFormat: 'png' },
@@ -85,7 +100,7 @@ async function edit(source, step, { config, model, vision }, signal, services) {
   return sharp(result.bytes).autoOrient().png().toBuffer();
 }
 
-export async function processStep(file, step, lines, models, signal, services) {
+export async function processStep(file, step, lines, models, signal, services, shared) {
   const { type, value } = step;
   if (type === 'vector') {
     const result = await vectorize(file, { mode: value, quality: 'standard', detail: 5, smooth: 4, lines }, signal);
@@ -96,11 +111,15 @@ export async function processStep(file, step, lines, models, signal, services) {
     if (value === 'jpeg') image.flatten({ background: '#ffffff' });
     return { [value]: await image.toFormat(value, { quality: 90 }).toBuffer() };
   }
+  if (type === 'poster') return { png: await poster(image, step) };
+  if (type === 'product')
+    image.resize(1600, 1600, { fit: 'contain', background: '#ffffff' }).flatten({ background: '#ffffff' });
   if (type === 'resize') image.resize(+value, +value, { fit: 'inside', withoutEnlargement: true });
   if (type === 'square') image.resize(+value, +value, { fit: 'contain', background: '#00000000' });
   if (type === 'rotate') image.rotate(+value);
   if (type === 'grayscale') image.grayscale();
-  if (type === 'background') image.flatten({ background: { white: '#ffffff', gray: '#eeeeee', black: '#000000' }[value] });
+  if (type === 'background')
+    image.flatten({ background: { white: '#ffffff', gray: '#eeeeee', black: '#000000' }[value] });
   if (nodes[type].image || type === 'ocr') {
     const { data, info } = await image.png().toBuffer({ resolveWithObject: true });
     const source = { id: 'input', buffer: data, mime_type: 'image/png', width: info.width, height: info.height };
@@ -113,7 +132,18 @@ export async function processStep(file, step, lines, models, signal, services) {
       if (!Array.isArray(entries) || !entries.length) throw httpError(422, 'vector.noText', '未识别到可定位的文字');
       return { lines: vectorLines(entries.map((line) => ({ ...line, color: line?.color || '#111111' }))) };
     }
-    return { png: await edit(source, step, models, signal, services) };
+    if (type === 'outfit') {
+      const common = { id: 'shared', buffer: await readFile(shared), mime_type: 'image/png' };
+      // Both planning and editing always receive the person first, garment second.
+      const [person, garment] = value === 'model' ? [common, source] : [source, common];
+      return { png: await edit(person, step, models, signal, services, garment) };
+    }
+    const result = await edit(source, step, models, signal, services);
+    if (type === 'product') {
+      const png = await sharp(result).resize(1600, 1600, { fit: 'contain', background: '#ffffff' }).png().toBuffer();
+      return { png };
+    }
+    return { png: result };
   }
   return { png: await image.png().toBuffer() };
 }

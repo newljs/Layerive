@@ -4,7 +4,7 @@ import { useLanguage } from './i18n';
 import { thumbUrl } from './api';
 import type { ProjectImage } from './types';
 
-export function CompareImagePicker({ images, selectedId, onSelect }: { images: ProjectImage[]; selectedId: string; onSelect: (id: string) => void }) {
+export function CompareImagePicker({ images, selectedId, onSelect, label }: { label?: (image: ProjectImage) => string; images: ProjectImage[]; selectedId: string; onSelect: (id: string) => void }) {
   const { t } = useLanguage();
   const shellRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -74,7 +74,7 @@ export function CompareImagePicker({ images, selectedId, onSelect }: { images: P
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)));
         buttons[next]?.focus({ preventScroll: true });
       }}>
-        <div ref={trackRef} className="compare-picker-track">{images.map((image, index) => <button type="button" key={image.id} className={`compare-picker-item${image.id === selectedId ? ' active' : ''}`} aria-pressed={image.id === selectedId} aria-label={t('ws.compareImageNumber', { index: index + 1 })} onClick={() => onSelect(image.id)}><img src={thumbUrl(image)} alt="" loading="lazy" /></button>)}</div>
+        <div ref={trackRef} className="compare-picker-track">{images.map((image, index) => <button type="button" key={image.id} className={`compare-picker-item${image.id === selectedId ? ' active' : ''}`} aria-pressed={image.id === selectedId} aria-label={label?.(image) ?? t('ws.compareImageNumber', { index: index + 1 })} onClick={() => onSelect(image.id)}><img src={thumbUrl(image)} alt="" loading="lazy" />{label && <small>{label(image)}</small>}</button>)}</div>
       </div>
       <button type="button" className="compare-picker-arrow" hidden={!edges.overflow} disabled={!edges.right} aria-label={t('ws.compareScrollRight')} onClick={() => scroll(1)}><Icon name="left" size={17} style={{ transform: 'rotate(180deg)' }} /></button>
     </div>

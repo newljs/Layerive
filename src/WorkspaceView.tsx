@@ -27,6 +27,8 @@ function serializeDraftRecovery(snapshot: Record<string, unknown>) {
   return JSON.stringify(cached);
 }
 
+const BasicTools = lazy(() => import('./basicTools/BasicTools'));
+const VersionTools = lazy(() => import('./versionTools/VersionTools'));
 const VectorDialog = lazy(() => import('./VectorDialog'));
 const PromptGalleryModal = lazy(() => import('./PromptGalleryModal').then(module => ({ default: module.PromptGalleryModal })));
 
@@ -52,7 +54,7 @@ type Props = {
 };
 const removeBackgroundStageKeys: Record<string, TranslationKey> = { planning: 'ws.removeBackgroundStagePlanning', generating: 'ws.removeBackgroundStageGenerating', validating: 'ws.removeBackgroundStageValidating' };
 
-const operationKeys: Record<string, TranslationKey> = { vectorize: 'svg.title', fusion: 'op.fusion', auto: 'op.auto', upload: 'op.upload', text_to_image: 'op.text_to_image', image_to_image: 'op.image_to_image', edit_prompt: 'op.edit_prompt', batch_edit: 'op.batch_edit', batch_generate: 'op.batch_generate', edit_text: 'op.edit_text', recognize_text: 'op.recognize_text', local_edit: 'op.local_edit', remove_element: 'op.remove_element', outpaint: 'op.outpaint', enhance: 'op.enhance', remove_watermark: 'op.remove_watermark', remove_background: 'op.remove_background', extract_asset: 'op.extract_asset', gallery_analyze: 'op.gallery_analyze' };
+const operationKeys: Record<string, TranslationKey> = { basic_tools: 'basic.title', version_merge: 'vt.paint', vectorize: 'svg.title', fusion: 'op.fusion', auto: 'op.auto', upload: 'op.upload', text_to_image: 'op.text_to_image', image_to_image: 'op.image_to_image', edit_prompt: 'op.edit_prompt', batch_edit: 'op.batch_edit', batch_generate: 'op.batch_generate', edit_text: 'op.edit_text', recognize_text: 'op.recognize_text', local_edit: 'op.local_edit', remove_element: 'op.remove_element', outpaint: 'op.outpaint', enhance: 'op.enhance', remove_watermark: 'op.remove_watermark', remove_background: 'op.remove_background', extract_asset: 'op.extract_asset', gallery_analyze: 'op.gallery_analyze' };
 const localeFor = (language: Language) => (language === 'zh' ? 'zh-CN' : 'en-US');
 const formatTime = (value: string, language: Language) => new Intl.DateTimeFormat(localeFor(language), { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 
@@ -462,6 +464,10 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   const [uploading, setUploading] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [vectorOpen, setVectorOpen] = useState(false);
+  const [toolsRefId, setToolsRefId] = useState<string>();
+  const [basicOpen, setBasicOpen] = useState(false);
+  const [basicError, setBasicError] = useState('');
+  const [mergeError, setMergeError] = useState('');
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareMode, setCompareMode] = useState<'side' | 'slider'>('side');
   const [compareImageId, setCompareImageId] = useState<string | null>(null);
@@ -681,7 +687,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
     if (!bundle || !currentVersion?.parentVersionId) return null;
     const parent = versionById.get(currentVersion.parentVersionId);
     if (!parent) return null;
-    return parent.outputs.find((item) => item.id === parent.selectedImageId) || parent.outputs[0] || null;
+    return currentVersion.inputs.find(i => i.versionId === parent.id) || parent.outputs.find((item) => item.id === parent.selectedImageId) || parent.outputs[0] || null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bundle, currentVersion?.parentVersionId]);
 
@@ -777,6 +783,14 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
         if (kind === 'fusion') setFusionPoint(null);
         setActiveTask(null);
         setBundle(data);
+        if (kind === 'basic-tools') {
+          if (task.status === 'success') setBasicOpen(false);
+          else setBasicError(taskErrorText(task, tRef.current('msg.basicFailed')));
+        }
+        if (kind === 'version-merge') {
+          if (task.status === 'success') setToolsRefId(undefined);
+          else setMergeError(taskErrorText(task, tRef.current('msg.mergeFailed')));
+        }
         if (task.status === 'success' || task.status === 'partial') {
           setCurrentImageId(data.project.currentImageId);
           setInputImageId(data.project.currentImageId);
@@ -806,7 +820,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
             notify(tRef.current('ws.savedBackgroundRemoval', { number: data.versions[0]?.number }), 'success');
           } else if (kind === 'extract-asset') {
             notify(tRef.current('ws.savedExtract', { number: data.versions[0]?.number }), 'success');
-          } else if (kind.startsWith('plugin:')) {
+          } else if (kind === 'basic-tools' || kind === 'version-merge' || kind.startsWith('plugin:')) {
             notify(tRef.current('ws.createdVersion', { number: data.versions[0]?.number }), 'success');
           } else {
             notify(tRef.current('ws.savedOutpaint', { number: data.versions[0]?.number }), 'success');
@@ -814,7 +828,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
         } else if (task.status === 'canceled') {
           if (kind === 'local-edit') setLocalEditMode(true);
           if (kind === 'text-edit') setTextEditorOpen(true);
-          notify(tRef.current('ws.canceledKeep'), 'error');
+          notify(tRef.current(kind === 'basic-tools' ? 'msg.basicCanceled' : kind === 'version-merge' ? 'msg.mergeCanceled' : 'ws.canceledKeep'), 'error');
         } else {
           if (kind === 'local-edit') setLocalEditMode(true);
           if (kind === 'text-edit') setTextEditorOpen(true);
@@ -930,6 +944,12 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
     const image = version.outputs.find((item) => item.id === version.selectedImageId) || version.outputs[0];
     if (!image) return;
     useImage(image);
+  }
+
+  function openVersionTools() {
+    const target = parentImage || bundle?.images.find(i => i.id !== currentImageId);
+    if (!target || !currentImage) return notify(t('ws.compareNeedTwo'), 'error');
+    setToolsRefId(target.id);
   }
 
   function openCompare() {
@@ -1912,6 +1932,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
             {bundle.versions.map((version) => <VersionItem key={version.id} version={version} active={version.id === currentVersion?.id} recent={recentVersionIds.includes(version.id)} onSelect={() => chooseVersion(version)} onEdit={() => editVersion(version)} onDownload={() => api.downloadVersionImages(projectId, version.id)} onDelete={() => version.status === 'generating' ? notify(t('ws.batchVersionBusy'), 'error') : void removeVersion(version)} />)}
             {!bundle.versions.length && <div className="small-empty"><span><Icon name="image" size={22} /></span><p>{t('ws.emptyVersions')}</p></div>}
           </div>
+          <button className="version-tree-button" disabled={!currentImage || generating || uploading} onClick={openVersionTools}><Icon name="sliders" size={15} /> {t('vt.title')}</button>
           <button className="version-tree-button" disabled={!bundle.versions.length} onClick={() => setVersionTreeOpen(true)}><Icon name="tree" size={15} /> {t('ws.viewTree')}</button>
         </aside>
 
@@ -1921,20 +1942,22 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
               <div className="canvas-context">{currentVersion ? <><strong>V{currentVersion.number}</strong><span>{<PluginOperationName operation={currentVersion.operation} fallback={currentVersion.operation && operationKeys[currentVersion.operation] ? t(operationKeys[currentVersion.operation]) : currentVersion.operation} />}</span></> : <span>{t('ws.projectCanvas')}</span>}</div>
               <div className="canvas-actions"><button disabled={!currentImage} onClick={() => changeZoom(-0.25)} aria-label={t('common.zoomOut')}><Icon name="minus" size={14} /></button><button className="zoom-label" disabled={!currentImage} onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button><button disabled={!currentImage} onClick={() => changeZoom(0.25)} aria-label={t('common.zoomIn')}><Icon name="plus" size={14} /></button><button disabled={!currentImage} onClick={openCompare}>{t('ws.compare')}</button>{currentImage?.sourceType === 'vector' && <a href={api.vectorUrl(projectId, currentImage.id)} download>{t('svg.download')}</a>}<a className={!currentImage ? 'disabled' : ''} href={currentImage?.url} download>{t('common.download')}</a>{currentVersion && currentVersion.outputs.length > 1 && <button className="download-version-zip" title={t('ws.downloadZipTitle', { count: currentVersion.outputs.length })} onClick={() => api.downloadVersionImages(projectId, currentVersion.id)}><Icon name="download" size={13} /> ZIP</button>}</div>
             </div>
-            <ScrollableImageTools>
-              <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!localEditMode && !localEditRect && editToolDisabled} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
+            <ScrollableImageTools pinned={<button className="basic-launch" disabled={!currentImage || generating || uploading || visionBusy || enhancing} onClick={() => {
+              setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); setBasicError(''); setBasicOpen(true);
+            }}><Icon name="sliders" size={16} />{t('basic.title')}</button>}>
               <ImagePluginButton tool={workspacePlugins.remove_element.tool} active={Boolean(removeElementMode || removeElementRect)} disabled={!removeElementMode && !removeElementRect && editToolDisabled} onClick={(removeElementMode || removeElementRect) ? closeRemoveElement : startRemoveElement} />
+              <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!localEditMode && !localEditRect && editToolDisabled} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
+              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={() => void openTextEditor()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.remove_watermark.tool} busyLabel={removingWatermark ? 'ws.recognizing' : undefined} onClick={() => void removeWatermark()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!outpaintMode && editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.fusion.tool} active={fusionMode} disabled={!fusionMode && (editToolDisabled || visionBusy)} onClick={toggleFusion} />
               <ImagePluginButton tool={workspacePlugins.extract_asset.tool} active={Boolean(extractMode || extractRect)} disabled={!extractMode && !extractRect && editToolDisabled} onClick={(extractMode || extractRect) ? closeExtract : startExtract} />
+              <RecipeTools projectId={projectId} source={currentImage || undefined} images={bundle.images} model={selectedModel} visionModelId={selectedVisionModel?.id || ''} params={{ size: closestSizeForDimensions(selectedModel, currentImage?.width ?? null, currentImage?.height ?? null), count, outputFormat, quality: selectedModel?.defaultParams.quality || 'auto' }} busy={visionBusy || enhancing || uploading} taskId={activeTask?.id} stage={activeTask?.stage} onCancel={() => void cancelActiveTask()} onOpen={() => { setRightMode('chat'); setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); }} onStarted={(result, kind) => startPolling(result.taskId, kind, { imageId: currentImage?.id || null })} onUploaded={setBundle} />
               <button disabled={!currentImage || generating || uploading || visionBusy} onClick={() => {
                 setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); setVectorOpen(true);
               }}><Icon name="vector" size={17} />{t('svg.title')}</button>
-              <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={editToolDisabled} />
-              <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!outpaintMode && editToolDisabled} />
-              <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={editToolDisabled} />
-              <ImagePluginButton tool={workspacePlugins.remove_watermark.tool} busyLabel={removingWatermark ? 'ws.recognizing' : undefined} onClick={() => void removeWatermark()} disabled={editToolDisabled} />
-              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={() => void openTextEditor()} disabled={editToolDisabled} />
-              <ImagePluginButton tool={workspacePlugins.fusion.tool} active={fusionMode} disabled={!fusionMode && (editToolDisabled || visionBusy)} onClick={toggleFusion} />
-              <RecipeTools projectId={projectId} source={currentImage || undefined} images={bundle.images} model={selectedModel} visionModelId={selectedVisionModel?.id || ''} params={{ size: closestSizeForDimensions(selectedModel, currentImage?.width ?? null, currentImage?.height ?? null), count, outputFormat, quality: selectedModel?.defaultParams.quality || 'auto' }} busy={visionBusy || enhancing || uploading} taskId={activeTask?.id} stage={activeTask?.stage} onCancel={() => void cancelActiveTask()} onOpen={() => { setRightMode('chat'); setFusionMode(false); closeLocalEdit(); closeRemoveElement(); closeExtract(); closeOutpaint(); }} onStarted={(result, kind) => startPolling(result.taskId, kind, { imageId: currentImage?.id || null })} onUploaded={setBundle} />
             </ScrollableImageTools>
           </div>
           <div className={`canvas-edit-area ${fusionMode ? 'fusion-active' : ''}`}>
@@ -1995,19 +2018,19 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
                 return <article className="message user-message" key={message.id}><div className="message-meta"><strong>{t('ws.you')}</strong><span>{formatTime(message.createdAt, language)}</span></div>{attached && <img className="message-attachment" src={thumbUrl(attached)} alt={t('ws.inputImageAlt')} loading="lazy" />}<p>{message.content.prompt || t('ws.defaultPrompt')}</p><div className="message-params"><span>{<PluginOperationName operation={message.content.operation} fallback={message.content.operation && operationKeys[message.content.operation] ? t(operationKeys[message.content.operation]) : message.content.operation || t('op.auto')} />}</span><span>{message.content.modelName}</span>{message.content.batch?.values && <span>{t('ws.variableCount', { count: message.content.batch.values.length })}</span>}{message.content.batch?.prompts && <span>{message.content.batch.local ? t('ws.instructionCount', { count: message.content.batch.prompts.length }) : t('ws.promptCount', { count: message.content.batch.prompts.length })}</span>}{message.content.splitPrompts && <span>{t('ws.perImageDifferent')}</span>}</div></article>;
               }
               if (message.type === 'canceled') return <article className="message canceled-message" key={message.id}><div className="message-meta"><strong>{t('ws.canceledTitle')}</strong><span>{formatTime(message.createdAt, language)}</span></div><p>{persistedText(message.content, message.content.message || '')}</p>{message.content.prompt && <button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.restorePrompt')}</button>}</article>;
-              if (message.type === 'error') return <article className="message error-message" key={message.id}><div className="message-meta"><strong>{t('ws.failedTitle')}</strong><span>{formatTime(message.createdAt, language)}</span></div><p>{persistedText(message.content, message.content.message || '')}</p><button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.restorePrompt')}</button></article>;
+              if (message.type === 'error') return <article className="message error-message" key={message.id}><div className="message-meta"><strong>{t('ws.failedTitle')}</strong><span>{formatTime(message.createdAt, language)}</span></div><p>{persistedText(message.content, message.content.message || '')}</p>{message.content.operation !== 'basic_tools' && message.content.operation !== 'version_merge' && <button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.restorePrompt')}</button>}</article>;
               const outputs = (message.content.outputImageIds || []).map((id) => imageMap.get(id)).filter(Boolean) as ProjectImage[];
               const batchFailed = message.content.batch?.failed || 0;
-              const resultParagraph = message.content.batch?.local
+              const resultParagraph = message.content.operation === 'basic_tools' ? t('basic.done') : message.content.operation === 'version_merge' ? t('vt.done') : message.content.batch?.local
                 ? batchFailed ? t('ws.msgLocalBatchPartial', { count: outputs.length, failed: batchFailed }) : t('ws.msgLocalBatchAll', { count: outputs.length })
                 : message.content.operation === 'batch_generate'
                   ? batchFailed ? t('ws.msgTextBatchPartial', { count: outputs.length, failed: batchFailed }) : t('ws.msgTextBatchAll', { count: outputs.length })
                   : message.content.operation === 'batch_edit'
                     ? batchFailed ? t('ws.msgEditBatchPartial', { count: outputs.length, failed: batchFailed }) : t('ws.msgEditBatchAll', { count: outputs.length })
                     : t('ws.msgGenerateAll', { count: outputs.length });
-              return <article className="message assistant-message" key={message.id}><div className="message-meta"><strong>Layerive</strong><span>V{message.content.versionNumber} · {formatTime(message.createdAt, language)}</span></div><p>{resultParagraph}</p><div className={`message-gallery count-${outputs.length}`}>{outputs.map((image, index) => <button key={image.id} title={message.content.prompts?.[index] ? t('ws.msgPromptTitle', { prompt: message.content.prompts[index] }) : t('ws.candidateTitle')} onClick={() => useImage(image)} onContextMenu={(event) => openImageContextMenu(event, image.id)}><ImageWithReveal src={thumbUrl(image)} alt={t('ws.generatedAlt')} loading="lazy" /></button>)}</div><div className="message-actions"><button onClick={() => { const first = outputs[0]; if (first) useImage(first); }}>{t('ws.useThisRound')}</button><button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.reusePrompt')}</button></div></article>;
+              return <article className="message assistant-message" key={message.id}><div className="message-meta"><strong>Layerive</strong><span>V{message.content.versionNumber} · {formatTime(message.createdAt, language)}</span></div><p>{resultParagraph}</p><div className={`message-gallery count-${outputs.length}`}>{outputs.map((image, index) => <button key={image.id} title={message.content.prompts?.[index] ? t('ws.msgPromptTitle', { prompt: message.content.prompts[index] }) : t('ws.candidateTitle')} onClick={() => useImage(image)} onContextMenu={(event) => openImageContextMenu(event, image.id)}><ImageWithReveal src={thumbUrl(image)} alt={t('ws.generatedAlt')} loading="lazy" /></button>)}</div><div className="message-actions"><button onClick={() => { const first = outputs[0]; if (first) useImage(first); }}>{t('ws.useThisRound')}</button>{message.content.operation !== 'basic_tools' && message.content.operation !== 'version_merge' && <button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.reusePrompt')}</button>}</div></article>;
             })}
-            {generating && <article className="message generating-message"><div className="message-meta"><strong>Layerive</strong><span>{activeTask?.id ? t('ws.generating') : t('ws.preparing')}</span></div><div className="generation-progress"><span /><span /><span /></div><p>{activeTask?.kind.startsWith('plugin:') ? t(activeTask.stage === 'planning' ? 'plugin.planning' : activeTask.stage === 'validating' ? 'plugin.validating' : 'plugin.generating') : activeTask?.kind === 'batch-edit' ? (batchProgress ? t('ws.msgBatchProcessingDone', { label: batchProgress.textBatch ? t('ws.batchText') : batchProgress.localEdit ? t('ws.batchLocal') : t('ws.batchEdit'), done: `${batchProgress.completed}/${batchProgress.total}` }) : t('ws.msgBatchProcessing', { label: t('ws.batchEdit') })) : activeTask?.kind === 'fusion' ? t(activeTask.stage === 'generating' ? 'fusion.generating' : 'fusion.planning') : activeTask?.kind === 'extract-asset' ? t(activeTask.stage === 'generating' ? 'extract.generating' : 'extract.planning') : activeTask?.kind === 'local-edit' ? t(localEditStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'remove-element' ? t(removeElementStageKey(cleanupType, activeTask.stage)) : activeTask?.kind === 'remove-background' ? t(removeBackgroundStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'text-edit' && (!activeTask.id || activeTask.stage === 'planning') ? t('ws.msgTextPreparing') : activeTask?.kind === 'remove-watermark' && activeTask.stage === 'planning' ? t('ws.msgWatermarkPreparing') : activeTask?.kind === 'generate' && activeTask.stage === 'planning' ? t('ws.msgPlanning') : t('ws.msgCreating', { model: selectedModel?.name || t('ws.imageModelFallback'), count })}</p>{activeTask?.id && <button className="cancel-task-button" onClick={() => void cancelActiveTask()}>{t('ws.cancelTask')}</button>}</article>}
+            {generating && <article className="message generating-message"><div className="message-meta"><strong>Layerive</strong><span>{activeTask?.id ? t('ws.generating') : t('ws.preparing')}</span></div><div className="generation-progress"><span /><span /><span /></div><p>{activeTask?.kind === 'basic-tools' ? t('basic.title') : activeTask?.kind === 'version-merge' ? t('vt.paint') : activeTask?.kind.startsWith('plugin:') ? t(activeTask.stage === 'planning' ? 'plugin.planning' : activeTask.stage === 'validating' ? 'plugin.validating' : 'plugin.generating') : activeTask?.kind === 'batch-edit' ? (batchProgress ? t('ws.msgBatchProcessingDone', { label: batchProgress.textBatch ? t('ws.batchText') : batchProgress.localEdit ? t('ws.batchLocal') : t('ws.batchEdit'), done: `${batchProgress.completed}/${batchProgress.total}` }) : t('ws.msgBatchProcessing', { label: t('ws.batchEdit') })) : activeTask?.kind === 'fusion' ? t(activeTask.stage === 'generating' ? 'fusion.generating' : 'fusion.planning') : activeTask?.kind === 'extract-asset' ? t(activeTask.stage === 'generating' ? 'extract.generating' : 'extract.planning') : activeTask?.kind === 'local-edit' ? t(localEditStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'remove-element' ? t(removeElementStageKey(cleanupType, activeTask.stage)) : activeTask?.kind === 'remove-background' ? t(removeBackgroundStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'text-edit' && (!activeTask.id || activeTask.stage === 'planning') ? t('ws.msgTextPreparing') : activeTask?.kind === 'remove-watermark' && activeTask.stage === 'planning' ? t('ws.msgWatermarkPreparing') : activeTask?.kind === 'generate' && activeTask.stage === 'planning' ? t('ws.msgPlanning') : t('ws.msgCreating', { model: selectedModel?.name || t('ws.imageModelFallback'), count })}</p>{activeTask?.id && <button className="cancel-task-button" onClick={() => void cancelActiveTask()}>{t('ws.cancelTask')}</button>}</article>}
             <div ref={messagesEnd} />
           </div>
 
@@ -2099,6 +2122,11 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
         </aside>
       </section>
 
+      {basicOpen && currentImage && <Suspense fallback={null}>
+        <BasicTools key={currentImage.id} image={currentImage} images={bundle.images} uploaded={setBundle}
+          close={() => setBasicOpen(false)} cancel={cancelActiveTask} taskError={basicError}
+          started={taskId => { setBasicError(''); startPolling(taskId, 'basic-tools', { imageId: currentImage.id }, 'compositing'); }} />
+      </Suspense>}
       {vectorOpen && currentImage && <Suspense fallback={null}>
         <VectorDialog key={currentImage.id} projectId={projectId} image={currentImage} vision={selectedVisionModel} close={() => setVectorOpen(false)}
           saved={data => {
@@ -2109,12 +2137,20 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
             notify(t('svg.saved'), 'success');
           }} />
       </Suspense>}
+      {toolsRefId && currentImage && imageMap.has(toolsRefId) && <Suspense fallback={null}>
+        <VersionTools bundle={bundle} current={currentImage} reference={imageMap.get(toolsRefId)!}
+          close={() => setToolsRefId(undefined)} cancel={cancelActiveTask} mergeError={mergeError} started={(taskId, imageId) => {
+            setMergeError('');
+            startPolling(taskId, 'version-merge', { imageId }, 'compositing');
+          }} />
+      </Suspense>}
       {compareOpen && currentImage && compareImage && <div className="modal-backdrop compare-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCompareOpen(false)}>
         <section className="compare-modal" role="dialog" aria-modal="true" aria-labelledby="compare-title">
           <div className="modal-heading">
             <div><p className="eyebrow">COMPARE</p><h2 id="compare-title">{t('ws.compareTitle')}</h2></div>
             <div className="compare-mode-switch">
               <button className={compareMode === 'side' ? 'active' : ''} onClick={() => setCompareMode('side')}>{t('ws.sideBySide')}</button>
+              <button disabled={generating || uploading} onClick={() => { setToolsRefId(compareImage.id); setCompareOpen(false); }}>{t('vt.diff')}</button>
               <button className={compareMode === 'slider' ? 'active' : ''} onClick={() => setCompareMode('slider')}>{t('ws.slider')}</button>
               <button className="icon-button" aria-label={t('common.close')} onClick={() => setCompareOpen(false)}><Icon name="close" size={16} /></button>
             </div>

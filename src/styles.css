@@ -1236,6 +1236,18 @@ button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visib
 .canvas-edit-menu button + button::before { background: var(--line-soft); }
 .canvas-edit-toolbar { --tools-surface: #fff; min-width: 0; height: 44px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--tools-surface); }
 .canvas-edit-toolbar.has-overflow { padding-inline: 4px; gap: 3px; }
+.canvas-pinned { flex: none; padding: 0 6px; border-right: 1px solid var(--line); }
+.basic-launch { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 650; white-space: nowrap; }
+.basic-launch:disabled { opacity: .5; cursor: not-allowed; }
+.basic-launch:hover:not(:disabled) { background: var(--accent); color: white; }
+.canvas-edit-toolbar .canvas-edit-track button { padding-inline: 10px; gap: 5px; }
+.canvas-edit-toolbar { container-type: inline-size; }
+@container (max-width: 650px) {
+  .canvas-edit-toolbar .canvas-edit-track button { padding-inline: 7px; gap: 4px; }
+  .canvas-pinned { padding-inline: 3px; }
+  .basic-launch { padding-inline: 6px; }
+}
+@media (max-width: 680px) { .canvas-pinned { padding: 0 3px; } .basic-launch { padding: 0 6px; } }
 .canvas-edit-toolbar .canvas-edit-menu { flex: 1; height: 42px; border: 0; border-radius: 0; background: transparent; box-shadow: none; overscroll-behavior-x: contain; }
 .canvas-edit-track { position: relative; display: flex; align-items: center; flex: 0 0 auto; width: max-content; min-width: 100%; }
 .canvas-edit-menu[data-scroll-left='true'] { mask-image: linear-gradient(to right, transparent, #000 14px); }

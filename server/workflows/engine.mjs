@@ -34,14 +34,18 @@ function outputs(flow) {
 }
 
 async function append(run, input) {
-  if (run.status !== 'draft' || run.items.length >= 50) throw conflict();
+  const shared = input.role === 'reference';
+  if (input.role !== undefined && !shared) throw invalid();
+  if (shared && !run.flow.steps.some((s) => s.type === 'outfit')) throw invalid();
+  if (run.status !== 'draft' || (shared ? run.reference : run.items.length >= 50)) throw conflict();
   const bytes = Buffer.from(
     String(input.data || '')
       .split(',')
       .at(-1),
     'base64',
   );
-  if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw httpError(400, 'image.tooLarge', '单张图片不能超过 10 MB');
+  if (!bytes.length || bytes.length > 10 * 1024 * 1024)
+    throw httpError(400, 'image.tooLarge', '单张图片不能超过 10 MB');
   const png = await (async () => {
     const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
     const meta = await image.metadata();
@@ -50,11 +54,10 @@ async function append(run, input) {
   })().catch(() => {
     throw httpError(400, 'image.unreadable', '请选择有效的静态 PNG、JPEG 或 WebP');
   });
-  run.items.push({
-    name: String(input.name || 'image').slice(0, 160),
-    status: 'waiting',
-    files: [{ png: await storeFile(run, png) }],
-  });
+  const name = String(input.name || 'image').slice(0, 160);
+  const file = { png: await storeFile(run, png) };
+  if (shared) run.reference = { name, ...file };
+  else run.items.push({ name, status: 'waiting', files: [file] });
   persist(run);
 }
 
@@ -81,7 +84,8 @@ async function execute(run, models, controller, services) {
             break;
           }
           const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)]);
-          const result = await processStep(sourcePath(run, item), step, item.lines, models, signal, services);
+          const shared = step.type === 'outfit' ? assetPath(run, run.reference.png) : undefined;
+          const result = await processStep(sourcePath(run, item), step, item.lines, models, signal, services, shared);
           signal.throwIfAborted();
           const files = {};
           for (const [ext, bytes] of Object.entries(result)) {
@@ -148,6 +152,8 @@ export function createWorkflows(services) {
       }
     } else throw invalid();
     run.flow = spec(run.flow);
+    if (run.flow.steps.some((s) => s.type === 'outfit') && !run.reference)
+      throw httpError(400, 'workflow.reference', '请上传共用参考图');
     const models = resolveModels(run.flow, services);
     run.flow.modelId = models.model?.id || '';
     run.flow.visionModelId = models.vision?.id || '';
@@ -206,19 +212,23 @@ export function createWorkflows(services) {
     }
     const run = loadRun(id);
     if (method === 'GET' && !action) return reply(publicRun(run));
+    const sharedFile = index === 'reference' && step === '0' && ext === 'png';
     if (
       method === 'GET' &&
       action === 'files' &&
       !extra.length &&
-      /^\d+$/.test(index) &&
+      (sharedFile || /^\d+$/.test(index)) &&
       /^\d+$/.test(step) &&
       Object.hasOwn(extensions, ext)
     ) {
-      const item = run.items[+index];
-      const asset = item?.files[+step]?.[ext];
+      const item = sharedFile ? run.reference : run.items[+index];
+      const asset = sharedFile ? item?.png : item?.files[+step]?.[ext];
       const absolute = assetPath(run, asset);
       if (ext !== 'svg' && url.searchParams.has('thumb')) {
-        const thumb = await sharp(absolute).resize(280, 280, { fit: 'inside', withoutEnlargement: true }).webp().toBuffer();
+        const thumb = await sharp(absolute)
+          .resize(280, 280, { fit: 'inside', withoutEnlargement: true })
+          .webp()
+          .toBuffer();
         res.writeHead(200, {
           'Content-Type': 'image/webp',
           'Cache-Control': 'private, max-age=3600',
@@ -233,7 +243,10 @@ export function createWorkflows(services) {
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; sandbox",
         ...(download
-          ? { 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(filename(item, +index, ext)) }
+          ? {
+              'Content-Disposition':
+                "attachment; filename*=UTF-8''" + encodeURIComponent(filename(item, sharedFile ? 0 : +index, ext)),
+            }
           : {}),
       });
       return res.end(bytes);

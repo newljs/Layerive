@@ -5,23 +5,43 @@ export const nodes = {
   background: { choices: { white: '', gray: '', black: '' } },
   rotate: { choices: { 90: '90°', 180: '180°', 270: '270°' } },
   grayscale: { choices: {} },
+  poster: { choices: { coral: '', forest: '', night: '' } },
+  outfit: { image: true, vision: true, choices: { model: '', garment: '' } },
+  product: { image: true, choices: { studio: '', scene: '' } },
   enhance: { image: true, choices: {} },
   remove: { image: true, vision: true, choices: {} },
-  colorize: { image: true, vision: true, choices: { natural: '', vintage: '', lineart_colorize: '', photo_to_lineart: '' } },
+  colorize: {
+    image: true,
+    vision: true,
+    choices: { natural: '', vintage: '', lineart_colorize: '', photo_to_lineart: '' },
+  },
   prompt: { image: true, choices: {} },
   ocr: { vision: true, choices: {} },
   vector: { choices: { poster: '', auto: '', logo: '', art: '', ink: '' } },
+};
+export const posterThemes = {
+  coral: { base: '#ffe7d7', ink: '#9f241e', accent: '#ff643f' },
+  forest: { base: '#e2f1e4', ink: '#134b3b', accent: '#46a882' },
+  night: { base: '#181c39', ink: '#f5e3be', accent: '#e3ad63' },
 };
 export const formats = ['png', 'jpeg', 'webp', 'svg', 'svg+png'];
 export const templates = [
   { steps: ['resize'], format: 'webp' },
   { steps: ['ocr', 'vector'], format: 'svg+png' },
-  { steps: ['remove', 'square', 'background'], format: 'jpeg' },
+  { shop: 'white', steps: ['remove', 'square', 'background'], format: 'jpeg' },
   { steps: ['colorize', 'enhance'], format: 'png' },
   { steps: ['colorize', 'vector'], values: ['photo_to_lineart', 'ink'], format: 'svg+png' },
   { steps: ['prompt', 'resize'], values: ['', '1600'], format: 'jpeg' },
+  { shop: 'poster', steps: ['poster'], format: 'jpeg' },
+  { shop: 'outfit', steps: ['outfit'], format: 'png' },
+  { shop: 'cutout', steps: ['remove'], format: 'png' },
+  { shop: 'studio', steps: ['product'], values: ['studio'], format: 'jpeg' },
+  { shop: 'scene', steps: ['product'], values: ['scene'], format: 'jpeg' },
 ];
 export const issues = {
+  poster: '海报标题需 1–24 个字符，副标题最多 48 个字符',
+  outfit: '每个工作流只能添加一次模特换衣',
+  reference: '请上传一张共用的模特或服装图片',
   name: '请输入 1–50 字的名称',
   count: '请添加 1–10 个步骤',
   invalid: '步骤或参数无效',
@@ -35,6 +55,17 @@ export function problem(flow) {
   if (!formats.includes(flow.format)) return 'invalid';
   for (const [index, step] of flow.steps.entries()) {
     if (typeof step?.type !== 'string' || !Object.hasOwn(nodes, step.type) || typeof step.value !== 'string')
+      return 'invalid';
+    if (step.type === 'poster') {
+      const line = (text, max) => typeof text === 'string' && text.length <= max && !/[\x00-\x1f\x7f]/.test(text);
+      if (!line(step.headline, 24) || !step.headline.trim() || !line(step.subtitle ?? '', 48)) return 'poster';
+    }
+    if (step.type === 'outfit' && flow.steps.slice(0, index).some((s) => s.type === 'outfit')) return 'outfit';
+    if (
+      step.type === 'product' &&
+      step.instruction !== undefined &&
+      (typeof step.instruction !== 'string' || step.instruction.length > 1000)
+    )
       return 'invalid';
     const choices = nodes[step.type].choices;
     if (step.type === 'prompt') {
