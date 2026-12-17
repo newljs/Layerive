@@ -1,3 +1,5 @@
+import { paddleModel } from '../paddle-ocr.mjs';
+
 // Narrow, task-scoped services for trusted built-ins. This is an API boundary,
 // not a sandbox for arbitrary third-party JavaScript.
 export function createPluginHost(projectId, config, services) {
@@ -20,7 +22,7 @@ export function createPluginHost(projectId, config, services) {
       parseVisionJson: services.parseVisionJson,
       imageOptions: services.imageOptions,
       textRecognitionSnapshot: (model, segments) => {
-        const configured = services.visionModelOrThrow(config, model.id);
+        const configured = model === paddleModel ? paddleModel : services.visionModelOrThrow(config, model.id);
         return {
           visionModelId: configured.id,
           visionModelFingerprint: services.visionModelFingerprint(configured),

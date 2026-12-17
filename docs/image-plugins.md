@@ -71,7 +71,7 @@
 | --- | --- |
 | id / version / apiVersion | 稳定命名空间 ID / 三段版本号 / 当前为 1 |
 | operation / route | 持久化操作类型 / 兼容路由名；注册时都必须唯一 |
-| requirements | image 为所需基础图片能力数组；vision 为插件是否包含需要视觉模型的流程（删除元素的 text 场景例外，不需要视觉配置）；multipleImages 描述多图条件 |
+| requirements | image 为所需基础图片能力数组；vision 为插件是否包含需要视觉模型的流程（删除元素的 text 场景、改字的 paddle 和 manual 场景无需视觉配置）；multipleImages 描述多图条件 |
 | timeoutMs | 单任务总超时，包括规划、生成、后处理 |
 | preserveCanvas | 为 true 时由宿主按原画布准备模型输入，并在插件后处理前恢复原始宽高 |
 | create(host, input) | 校验请求，返回 host.generation(request, state)；此阶段不得调用远程模型 |
@@ -95,6 +95,8 @@ prepare 返回的 image 沿用模型适配层输入形式。双图使用主图�
 
 multipleImages 是插件需求说明，不表示用户配置的兼容服务已通过能力验证。现有图片服务仍通过实际协议请求判断是否支持多图，失败则报告错误。
 
+文字编辑插件 1.2.0 和 `recognize-text` 使用 `engine` 区分来源。旧客户端省略或传 `vision` 使用原视觉模型识别与规划。工作台默认显式传 `paddle`，从本机 Worker 获得文字及百分比框，提交时直接生成保色、位置、样式约束提示词。仅手动改字提交 `manual`，不产生整图缓存。两种直接改字都从 generating 开始，忽略 visionModelId。工作台 SVG 文字识别通过 `purpose: "svg"` 复用相同引擎与缓存。飞桨共用完整快照。大模型的专项位置缓存可在无普通缓存时供改字读取，已有普通缓存也可在位置有效时供 SVG 读取。
+
 `outputMetadata.textRecognition` 是目前唯一支持的输出元数据，使用 `host.textRecognitionSnapshot(model, segments)` 构造。包含模型 ID、配置指纹、名称和规范化文字分段；成功事务为每张输出写入识别缓存（包括空快照）。插件不访问数据库，不提供任意 SQL 或事务回调；失败/取消不写输出缓存。增加其他元数据种类时，需先扩展宿主的存储契约。
 
 去背景的 Alpha 校验已由插件 `processOutput` 执行；强制单图、PNG、透明参数与主体/透明像素占比校验保持原规则。扩图、变清晰和删除元素的全图文字清理不调用视觉模型。九项插件任务统一使用 300 秒总预算；普通生成仍沿用按图片数量计算的超时。
@@ -113,7 +115,7 @@ host 自带 projectId；执行期另有 taskId、signal。接口兼容现有辅�
 - preserveOutsideRegion / preserveOutsideRegions：共用 Sharp 像素处理。
 - parseVisionJson、httpError：解析视觉输出与使用现有稳定错误码。
 - imageOptions(model)：读取图片模型支持的尺寸、格式、透明背景和数量。
-- textRecognitionSnapshot(model, segments)：按宿主捕获的真实配置生成文字缓存指纹与规范化快照，忽略插件传来的模型地址覆盖。
+- textRecognitionSnapshot(model, segments)：按内置飞桨标识或宿主捕获的真实配置生成文字缓存指纹与规范化快照，忽略插件传来的模型地址覆盖。
 
 这些接口用于分离职责，不构成不可信代码隔离。内置插件不得导入数据库或模型配置文件，不得自行访问真实模型网络端点。
 

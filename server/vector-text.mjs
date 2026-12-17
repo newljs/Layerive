@@ -17,6 +17,26 @@ export function positioned(line) {
     typeof line.text === 'string' && line.text.trim() && line.text.length <= 500 && !forbidden.test(line.text);
 }
 
+// Apply SVG limits only to the projection. Keep all OCR lines in the editor's
+// shared snapshot so a long poster is never truncated for subsequent edits.
+export function svgRecognition(segments) {
+  const lines = [];
+  let area = 0;
+  for (const line of segments) {
+    if (lines.length === 100) break;
+    if (!positioned(line)) continue;
+    const { x, y, width, height } = line.rect;
+    if (area + width * height > 10000.01) continue;
+    area += width * height;
+    lines.push({
+      text: line.text, rect: { x, y, width, height },
+      color: typeof line.color === 'string' && /^#[0-9a-f]{6}$/i.test(line.color) ? line.color : '#111111',
+      bold: line.bold === true,
+    });
+  }
+  return { segments: lines, skipped: segments.length - lines.length };
+}
+
 export function vectorLines(lines = []) {
   if (!Array.isArray(lines) || lines.length > 100) throw invalid();
   let area = 0;

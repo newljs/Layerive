@@ -4,7 +4,7 @@ const decodeOptions = { limitInputPixels: 40_000_000, failOn: 'error' };
 const invalid = (message) => Object.assign(new Error(message), { status: 400 });
 const SENSENOVA_MIN_SIDE = 512;
 const SENSENOVA_MAX_SIDE = 4096;
-const SENSENOVA_SIZE_STEP = 32;
+export const SENSENOVA_SIZE_STEP = 32;
 const SENSENOVA_MAX_RATIO = 3;
 const SENSENOVA_MAX_INPUT_BYTES = 10 * 1024 * 1024;
 

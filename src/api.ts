@@ -79,9 +79,9 @@ export const api = {
   vectorUrl: (id: string, imageId: string) => `/api/projects/${id}/vectors/${imageId}`,
   savedVectorText: (id: string, imageId: string, signal: AbortSignal) =>
     request<{ lines: VectorLine[] }>(`/api/projects/${id}/vectors/${imageId}?text=1`, { signal }),
-  recognizeVectorText: (id: string, imageId: string, visionModelId: string, signal: AbortSignal) =>
-    request<{ segments: VectorLine[]; cached: boolean }>(`/api/projects/${id}/recognize-text`, {
-      method: 'POST', signal, body: JSON.stringify({ imageId, visionModelId, purpose: 'svg' }),
+  recognizeVectorText: (id: string, imageId: string, engine: 'paddle' | 'vision', visionModelId: string | undefined, signal: AbortSignal) =>
+    request<{ segments: VectorLine[]; cached: boolean; skipped: number; modelName: string }>(`/api/projects/${id}/recognize-text`, {
+      method: 'POST', signal, body: JSON.stringify({ imageId, engine, visionModelId, purpose: 'svg' }),
     }),
   vectorize: (id: string, imageId: string, options: VectorOptions, preview: boolean, signal: AbortSignal) =>
     request<VectorResult>(`/api/projects/${id}/vectorize`, { method: 'POST', body: JSON.stringify({ imageId, ...options, preview }), signal }),
@@ -121,9 +121,9 @@ export const api = {
   modelLogs: (id: string, limit = 100) => request<{ logs: ModelExecutionLog[] }>(`/api/projects/${id}/model-logs?limit=${limit}`),
   getTask: (id: string, taskId: string) => request<GenerationTask>(`/api/projects/${id}/tasks/${taskId}`),
   cancelTask: (id: string, taskId: string) => request<{ ok: boolean; status: string }>(`/api/projects/${id}/tasks/${taskId}/cancel`, { method: 'POST' }),
-  recognizeText: (id: string, imageId: string, visionModelId?: string) =>
-    request<{ segments: TextSegment[]; modelName: string; cached: boolean }>(`/api/projects/${id}/recognize-text`, { method: 'POST', body: JSON.stringify({ imageId, visionModelId }) }),
-  editText: (id: string, input: { imageId: string; modelId: string; visionModelId?: string; parentVersionId?: string | null; segments: TextSegment[]; params?: Record<string, unknown> }) =>
+  recognizeText: (id: string, imageId: string, engine: 'paddle' | 'vision', visionModelId: string | undefined, signal: AbortSignal) =>
+    request<{ segments: TextSegment[]; modelName: string; cached: boolean }>(`/api/projects/${id}/recognize-text`, { method: 'POST', signal, body: JSON.stringify({ imageId, engine, visionModelId }) }),
+  editText: (id: string, input: { engine: 'paddle' | 'vision' | 'manual'; imageId: string; modelId: string; visionModelId?: string; parentVersionId?: string | null; segments: TextSegment[]; params?: Record<string, unknown> }) =>
     runImagePlugin(id, imagePluginForOperation('edit_text').id, input),
   fusion: (id: string, input: { imageId: string; referenceImageId: string; modelId: string; visionModelId?: string; mode: FusionMode; point: { x: number; y: number }; instruction?: string; params?: Record<string, unknown> }) =>
     runImagePlugin(id, imagePluginForOperation('fusion').id, input),

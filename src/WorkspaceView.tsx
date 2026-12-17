@@ -1,3 +1,4 @@
+import type { TextDraft } from './plugins/TextEditorPanel';
 import { RecipeTools } from './plugins/RecipeTools';
 import { useRecipeCatalog } from './plugins/RecipeCatalog';
 import { PluginOperationName } from './plugins/PluginOperationName';
@@ -146,15 +147,6 @@ function selectionRect(start: { x: number; y: number }, end: { x: number; y: num
     width: Math.abs(end.x - start.x),
     height: Math.abs(end.y - start.y),
   };
-}
-
-function hasTextSegmentChanges(segments: TextSegment[]) {
-  return segments.some((segment) => {
-    const originalText = segment.originalText.trim();
-    const nextText = segment.text.trim();
-    if (segment.manual) return Boolean(nextText) && nextText !== originalText;
-    return Boolean(originalText) && nextText !== originalText;
-  });
 }
 
 async function cropImageRegion(image: ProjectImage, rect: NonNullable<TextSegment['rect']>): Promise<{ dataUrl: string; mimeType: 'image/png' | 'image/jpeg'; width: number; height: number; padded: boolean } | null> {
@@ -522,14 +514,8 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   const [modelLogsOpen, setModelLogsOpen] = useState(false);
   const [textEditorOpen, setTextEditorOpen] = useState(false);
   const [textImageId, setTextImageId] = useState<string | null>(null);
-  const [textSegments, setTextSegments] = useState<TextSegment[]>([]);
-  const [recognitionModel, setRecognitionModel] = useState('');
-  const [recognizingText, setRecognizingText] = useState(false);
-  const recognitionRevision = useRef(0);
-  const [boxMode, setBoxMode] = useState(false);
-  const [draftRect, setDraftRect] = useState<TextSegment['rect'] | null>(null);
+  const [textDraft, setTextDraft] = useState<TextDraft>();
   const [textEditSubmitting, setTextEditSubmitting] = useState(false);
-  const [textEditorError, setTextEditorError] = useState('');
   const [fusionMode, setFusionMode] = useState(false);
   const [fusionType, setFusionType] = useState<FusionMode>('basic');
   const [fusionImageIds, setFusionImageIds] = useState<string[]>([]);
@@ -593,7 +579,6 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   const pollRevision = useRef(0);
   const batchProcessed = useRef(0);
   const batchTemplateEditorRef = useRef<HTMLDivElement>(null);
-  const boxStart = useRef<{ x: number; y: number } | null>(null);
   const localBoxStart = useRef<{ x: number; y: number } | null>(null);
   const removeElementBoxStart = useRef<{ x: number; y: number } | null>(null);
   const extractBoxStart = useRef<{ x: number; y: number } | null>(null);
@@ -612,7 +597,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   };
   const persistedText = (content: { code?: string; params?: unknown; text?: string; message?: string }, raw: string) =>
     content.code ? tf(messageKey(content.code), raw, (content.params as Record<string, string | number>) || {}) : raw;
-  const visionBusy = generating || recognizingText || textEditSubmitting || localEditSubmitting || removeElementSubmitting || extractSubmitting || removingWatermark || removingBackground || savingToGallery;
+  const visionBusy = generating || textEditorOpen || textEditSubmitting || localEditSubmitting || removeElementSubmitting || extractSubmitting || removingWatermark || removingBackground || savingToGallery;
   const imageMap = useMemo(() => new Map((bundle?.images || []).map((image) => [image.id, image])), [bundle?.images]);
   const currentImage = currentImageId ? imageMap.get(currentImageId) || null : null;
   const fusionImages = fusionImageIds.map(id => imageMap.get(id)).filter((image): image is ProjectImage => Boolean(image));
@@ -635,7 +620,6 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   const selectedVisionModel = visionModels.find((model) => model.id === visionModelId);
   const compareImage = compareImageId ? imageMap.get(compareImageId) || null : null;
   const textImage = textImageId ? imageMap.get(textImageId) || null : null;
-  const hasTextChanges = hasTextSegmentChanges(textSegments);
   const versionsByNumber = [...(bundle?.versions || [])].sort((left, right) => left.number - right.number);
   const versionById = new Map((bundle?.versions || []).map((version) => [version.id, version]));
   const inputVersion = inputImage?.versionId ? versionById.get(inputImage.versionId) : null;
@@ -1013,78 +997,14 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
     notify(t('ws.galleryStyleProject'), 'success');
   }
 
-  async function openTextEditor() {
-    setFusionMode(false);
+  function openTextEditor() {
     if (!currentImage) return;
-    const revision = ++recognitionRevision.current;
+    setFusionMode(false);
     setRightMode('chat');
     closeRemoveElement();
     setTextImageId(currentImage.id);
-    setTextSegments([]);
-    setRecognitionModel('');
-    setTextEditorError('');
-    setBoxMode(false);
-    setDraftRect(null);
-    setRecognizingText(true);
+    setTextDraft(undefined);
     setTextEditorOpen(true);
-    try {
-      const data = await api.recognizeText(projectId, currentImage.id, visionModelId);
-      if (recognitionRevision.current !== revision) return;
-      setTextSegments(data.segments);
-      setRecognitionModel(data.modelName);
-      if (data.cached) notify(t('ws.recognizeCached'), 'success');
-    } catch (error) {
-      if (recognitionRevision.current !== revision) return;
-      setTextEditorError((error as Error).message);
-    } finally { if (recognitionRevision.current === revision) setRecognizingText(false); }
-  }
-
-  useEffect(() => {
-    if (!textEditorOpen) { recognitionRevision.current++; setRecognizingText(false); }
-  }, [textEditorOpen]);
-  useEffect(() => () => { recognitionRevision.current++; }, []);
-
-  function updateTextSegment(id: string, patch: Partial<TextSegment>) {
-    setTextSegments((segments) => segments.map((segment) => segment.id === id ? { ...segment, ...patch } : segment));
-  }
-
-  function removeTextSegment(id: string) {
-    setTextSegments((segments) => segments.filter((segment) => segment.id !== id));
-  }
-
-  function pointerRatio(event: React.MouseEvent<HTMLDivElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      x: Math.min(100, Math.max(0, ((event.clientX - bounds.left) / bounds.width) * 100)),
-      y: Math.min(100, Math.max(0, ((event.clientY - bounds.top) / bounds.height) * 100)),
-    };
-  }
-
-  function onBoxStart(event: React.MouseEvent<HTMLDivElement>) {
-    if (!boxMode || event.button !== 0) return;
-    const point = pointerRatio(event);
-    boxStart.current = point;
-    setDraftRect({ x: point.x, y: point.y, width: 0, height: 0 });
-  }
-  function onBoxMove(event: React.MouseEvent<HTMLDivElement>) {
-    if (!boxMode || !boxStart.current) return;
-    const point = pointerRatio(event);
-    setDraftRect({
-      x: Math.min(point.x, boxStart.current.x),
-      y: Math.min(point.y, boxStart.current.y),
-      width: Math.abs(point.x - boxStart.current.x),
-      height: Math.abs(point.y - boxStart.current.y),
-    });
-  }
-  function onBoxEnd() {
-    if (!boxMode || !draftRect) return;
-    boxStart.current = null;
-    if (draftRect.width > 2 && draftRect.height > 2) {
-      setTextSegments((segments) => [...segments, {
-        id: `manual-${Date.now()}`, text: '', originalText: '', context: '手动框选区域', manual: true, rect: draftRect,
-      }]);
-    }
-    setDraftRect(null);
   }
 
   // 局部修改和素材提取在整个画布区域接收 Pointer Events。坐标始终按实际图片
@@ -1568,23 +1488,23 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
     }
   }
 
-  async function submitTextEdit() {
+  async function submitTextEdit(draft: TextDraft) {
     if (!textImage || textEditSubmitting || generating) return;
-    if (!hasTextChanges) return notify(t('ws.textNoChanges'), 'error');
+    setTextDraft(draft);
     setTextEditSubmitting(true);
     setTextEditorOpen(false);
-    setActiveTask({ id: null, kind: 'text-edit', stage: 'planning', target: { imageId: textImage.id } });
+    setActiveTask({ id: null, kind: 'text-edit', stage: draft.engine === 'vision' ? 'planning' : 'generating', target: { imageId: textImage.id } });
     try {
       const sourceVersion = bundle?.versions.find((version) => version.outputs.some((image) => image.id === textImage.id));
       const result = await api.editText(projectId, {
         imageId: textImage.id,
         modelId,
-        visionModelId,
+        engine: draft.engine,
+        visionModelId: draft.visionModelId,
         parentVersionId: sourceVersion?.id || null,
-        segments: textSegments,
+        segments: draft.segments,
         params: { size: closestSizeForDimensions(selectedModel, textImage.width, textImage.height), count, quality: selectedModel?.defaultParams.quality || 'auto', outputFormat, transparent: false },
       });
-      setTextEditorError('');
       startPolling(result.taskId, 'text-edit');
     } catch (error) {
       setActiveTask(null);
@@ -1949,7 +1869,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
               <ImagePluginButton tool={{ ...workspacePlugins.remove_background.tool, title: backgroundRemovalSupported ? 'ws.removeBackgroundTitle' : 'ws.backgroundRequiresTransparentModel' }} busyLabel={removingBackground ? 'ws.recognizing' : undefined} onClick={() => void removeBackground()} disabled={editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.enhance.tool} busyLabel={enhancing ? 'ws.processing' : undefined} onClick={() => void enhanceImage()} disabled={editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.local_edit.tool} active={localEditMode} exiting={localEditMode || Boolean(localEditRect)} disabled={!localEditMode && !localEditRect && editToolDisabled} onClick={localEditMode || localEditRect ? closeLocalEdit : startLocalEdit} />
-              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={() => void openTextEditor()} disabled={editToolDisabled} />
+              <ImagePluginButton tool={workspacePlugins.edit_text.tool} onClick={openTextEditor} disabled={!currentImage || generating || removingWatermark || removingBackground || enhancing} />
               <ImagePluginButton tool={workspacePlugins.remove_watermark.tool} busyLabel={removingWatermark ? 'ws.recognizing' : undefined} onClick={() => void removeWatermark()} disabled={editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.outpaint.tool} active={outpaintMode} onClick={outpaintMode ? closeOutpaint : startOutpaint} disabled={!outpaintMode && editToolDisabled} />
               <ImagePluginButton tool={workspacePlugins.fusion.tool} active={fusionMode} disabled={!fusionMode && (editToolDisabled || visionBusy)} onClick={toggleFusion} />
@@ -2030,7 +1950,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
                     : t('ws.msgGenerateAll', { count: outputs.length });
               return <article className="message assistant-message" key={message.id}><div className="message-meta"><strong>Layerive</strong><span>V{message.content.versionNumber} · {formatTime(message.createdAt, language)}</span></div><p>{resultParagraph}</p><div className={`message-gallery count-${outputs.length}`}>{outputs.map((image, index) => <button key={image.id} title={message.content.prompts?.[index] ? t('ws.msgPromptTitle', { prompt: message.content.prompts[index] }) : t('ws.candidateTitle')} onClick={() => useImage(image)} onContextMenu={(event) => openImageContextMenu(event, image.id)}><ImageWithReveal src={thumbUrl(image)} alt={t('ws.generatedAlt')} loading="lazy" /></button>)}</div><div className="message-actions"><button onClick={() => { const first = outputs[0]; if (first) useImage(first); }}>{t('ws.useThisRound')}</button>{message.content.operation !== 'basic_tools' && message.content.operation !== 'version_merge' && <button onClick={() => setPrompt(message.content.prompt || '')}>{t('ws.reusePrompt')}</button>}</div></article>;
             })}
-            {generating && <article className="message generating-message"><div className="message-meta"><strong>Layerive</strong><span>{activeTask?.id ? t('ws.generating') : t('ws.preparing')}</span></div><div className="generation-progress"><span /><span /><span /></div><p>{activeTask?.kind === 'basic-tools' ? t('basic.title') : activeTask?.kind === 'version-merge' ? t('vt.paint') : activeTask?.kind.startsWith('plugin:') ? t(activeTask.stage === 'planning' ? 'plugin.planning' : activeTask.stage === 'validating' ? 'plugin.validating' : 'plugin.generating') : activeTask?.kind === 'batch-edit' ? (batchProgress ? t('ws.msgBatchProcessingDone', { label: batchProgress.textBatch ? t('ws.batchText') : batchProgress.localEdit ? t('ws.batchLocal') : t('ws.batchEdit'), done: `${batchProgress.completed}/${batchProgress.total}` }) : t('ws.msgBatchProcessing', { label: t('ws.batchEdit') })) : activeTask?.kind === 'fusion' ? t(activeTask.stage === 'generating' ? 'fusion.generating' : 'fusion.planning') : activeTask?.kind === 'extract-asset' ? t(activeTask.stage === 'generating' ? 'extract.generating' : 'extract.planning') : activeTask?.kind === 'local-edit' ? t(localEditStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'remove-element' ? t(removeElementStageKey(cleanupType, activeTask.stage)) : activeTask?.kind === 'remove-background' ? t(removeBackgroundStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'text-edit' && (!activeTask.id || activeTask.stage === 'planning') ? t('ws.msgTextPreparing') : activeTask?.kind === 'remove-watermark' && activeTask.stage === 'planning' ? t('ws.msgWatermarkPreparing') : activeTask?.kind === 'generate' && activeTask.stage === 'planning' ? t('ws.msgPlanning') : t('ws.msgCreating', { model: selectedModel?.name || t('ws.imageModelFallback'), count })}</p>{activeTask?.id && <button className="cancel-task-button" onClick={() => void cancelActiveTask()}>{t('ws.cancelTask')}</button>}</article>}
+            {generating && <article className="message generating-message"><div className="message-meta"><strong>Layerive</strong><span>{activeTask?.id ? t('ws.generating') : t('ws.preparing')}</span></div><div className="generation-progress"><span /><span /><span /></div><p>{activeTask?.kind === 'basic-tools' ? t('basic.title') : activeTask?.kind === 'version-merge' ? t('vt.paint') : activeTask?.kind.startsWith('plugin:') ? t(activeTask.stage === 'planning' ? 'plugin.planning' : activeTask.stage === 'validating' ? 'plugin.validating' : 'plugin.generating') : activeTask?.kind === 'batch-edit' ? (batchProgress ? t('ws.msgBatchProcessingDone', { label: batchProgress.textBatch ? t('ws.batchText') : batchProgress.localEdit ? t('ws.batchLocal') : t('ws.batchEdit'), done: `${batchProgress.completed}/${batchProgress.total}` }) : t('ws.msgBatchProcessing', { label: t('ws.batchEdit') })) : activeTask?.kind === 'fusion' ? t(activeTask.stage === 'generating' ? 'fusion.generating' : 'fusion.planning') : activeTask?.kind === 'extract-asset' ? t(activeTask.stage === 'generating' ? 'extract.generating' : 'extract.planning') : activeTask?.kind === 'local-edit' ? t(localEditStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'remove-element' ? t(removeElementStageKey(cleanupType, activeTask.stage)) : activeTask?.kind === 'remove-background' ? t(removeBackgroundStageKeys[activeTask.stage || 'planning']) : activeTask?.kind === 'text-edit' && activeTask.stage === 'planning' ? t('ws.msgTextPreparing') : activeTask?.kind === 'remove-watermark' && activeTask.stage === 'planning' ? t('ws.msgWatermarkPreparing') : activeTask?.kind === 'generate' && activeTask.stage === 'planning' ? t('ws.msgPlanning') : t('ws.msgCreating', { model: selectedModel?.name || t('ws.imageModelFallback'), count })}</p>{activeTask?.id && <button className="cancel-task-button" onClick={() => void cancelActiveTask()}>{t('ws.cancelTask')}</button>}</article>}
             <div ref={messagesEnd} />
           </div>
 
@@ -2128,7 +2048,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
           started={taskId => { setBasicError(''); startPolling(taskId, 'basic-tools', { imageId: currentImage.id }, 'compositing'); }} />
       </Suspense>}
       {vectorOpen && currentImage && <Suspense fallback={null}>
-        <VectorDialog key={currentImage.id} projectId={projectId} image={currentImage} vision={selectedVisionModel} close={() => setVectorOpen(false)}
+        <VectorDialog key={currentImage.id} projectId={projectId} image={currentImage} visionModels={visionModels} defaultVisionId={visionModelId} close={() => setVectorOpen(false)}
           saved={data => {
             setBundle(data);
             const output = data.images.find(item => item.id === data.project.currentImageId);
@@ -2217,7 +2137,11 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
       {galleryOpen && <Suspense fallback={null}><PromptGalleryModal visionModelId={selectedVisionModel?.id || ''} onClose={() => setGalleryOpen(false)} onUsePrompt={useGalleryPrompt} onUseStyle={useGalleryStyle} /></Suspense>}
       {modelLogsOpen && <ModelLogsModal projectId={projectId} onClose={() => setModelLogsOpen(false)} />}
 
-      {textEditorOpen && textImage && <TextEditorPanel textImage={textImage} textEditSubmitting={textEditSubmitting} generating={generating} setTextEditorOpen={setTextEditorOpen} recognitionModel={recognitionModel} boxMode={boxMode} onBoxStart={onBoxStart} onBoxMove={onBoxMove} onBoxEnd={onBoxEnd} textSegments={textSegments} draftRect={draftRect} setBoxMode={setBoxMode} setDraftRect={setDraftRect} recognizingText={recognizingText} textEditorError={textEditorError} openTextEditor={openTextEditor} updateTextSegment={updateTextSegment} removeTextSegment={removeTextSegment} hasTextChanges={hasTextChanges} submitTextEdit={submitTextEdit} />}
+      {textEditorOpen && textImage && <TextEditorPanel
+        projectId={projectId} textImage={textImage} initial={textDraft}
+        visionModels={visionModels} defaultVisionId={visionModelId} canEdit={imageEditSupported}
+        busy={textEditSubmitting || generating} onClose={() => setTextEditorOpen(false)}
+        onSubmit={submitTextEdit} />}
 
       {contextMenu && <div className="image-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
         <button onClick={() => void saveContextImageToGallery()}><Icon name="gallery" size={14} /> {savingToGallery ? t('ws.distilling') : t('ws.saveToGallery')}</button>

@@ -4,7 +4,20 @@ import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { validateVector, vectorize } from './vector.mjs';
-import { typeset, vectorLines } from './vector-text.mjs';
+import { svgRecognition, typeset, vectorLines } from './vector-text.mjs';
+
+test('SVG limits never truncate the shared recognition cache', () => {
+  const line = { text: 'A', rect: { x: 1, y: 1, width: 5, height: 2 } };
+  const cache = [{ text: 'unpositioned' }, { ...line, text: 'a'.repeat(501) }, ...Array(105).fill(line)];
+  const result = svgRecognition(cache);
+  assert.equal(result.skipped, 7);
+  assert.equal(cache.length, 107);
+  assert.equal(vectorLines(result.segments).length, 100);
+  assert.equal(result.segments[0].color, '#111111');
+  const full = { ...line, rect: { x: 0, y: 0, width: 100, height: 100 } };
+  assert.equal(svgRecognition([full, line]).skipped, 1);
+  assert.deepEqual(svgRecognition([]), { segments: [], skipped: 0 });
+});
 
 test('editable SVG text removes original glyph pixels only inside the box and escapes markup', () => {
   const line = { text: 'A & <script>中文', color: '#AABBCC', bold: true, rect: { x: 20, y: 20, width: 60, height: 60 } };

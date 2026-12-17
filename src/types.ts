@@ -151,6 +151,8 @@ export type TextSegment = {
   originalText: string;
   context: string;
   manual?: boolean;
+  color?: string;
+  bold?: boolean;
   rect?: { x: number; y: number; width: number; height: number };
 };
 

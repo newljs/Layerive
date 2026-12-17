@@ -3,17 +3,19 @@ import { api, ApiError, type VectorOptions, type VectorResult, type VectorLine }
 import { VectorTextOverlay } from './VectorTextOverlay';
 import { Icon } from './Icon';
 import { useLanguage } from './i18n';
+import { useConfirm } from './ConfirmDialog';
 import type { ProjectBundle, ProjectImage } from './types';
 import './vector.css';
 
 const defaults: VectorOptions = { mode: 'auto', quality: 'standard', detail: 5, smooth: 4 };
 const sizes = { fast: 1024, standard: 2048, high: 4096 };
 
-export default function VectorDialog({ projectId, image, close, saved, vision }: {
-  vision?: { id: string; name: string } | null;
+export default function VectorDialog({ projectId, image, close, saved, visionModels, defaultVisionId }: {
+  visionModels: { id: string; name: string }[]; defaultVisionId: string;
   projectId: string; image: ProjectImage; close: () => void; saved: (data: ProjectBundle) => void;
 }) {
   const { t } = useLanguage();
+  const confirm = useConfirm();
   const dialog = useRef<HTMLDialogElement>(null);
   const [options, setOptions] = useState(defaults);
   const [stage, setStage] = useState<'preview' | 'full' | 'idle'>(image.sourceType === 'vector' ? 'idle' : 'preview');
@@ -24,12 +26,16 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState(0);
   const [drawing, setDrawing] = useState<'add' | 'replace'>();
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState<'paddle' | 'vision'>();
+  const [visionId, setVisionId] = useState(defaultVisionId || visionModels[0]?.id || '');
+  const vision = visionModels.find(model => model.id === visionId);
+  const [recognized, setRecognized] = useState<{ engine: 'paddle' | 'vision'; lines: VectorLine[]; name: string; cached: boolean; skipped: number }>();
+  const [attempted, setAttempted] = useState(false);
   const [loading, setLoading] = useState(image.sourceType === 'vector');
   const recognition = useRef<AbortController | null>(null);
   const lines = options.lines || [];
   const active = lines[selected];
-  const locked = stage === 'full' || saving || reading || loading;
+  const locked = stage === 'full' || saving || !!reading || loading;
 
   useEffect(() => {
     if (image.sourceType !== 'vector') return;
@@ -55,7 +61,7 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
   }, []);
 
   useEffect(() => {
-    if (stage === 'idle') return;
+    if (stage === 'idle' || reading) return;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(async () => {
@@ -78,26 +84,44 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
       }
     }, stage === 'preview' ? 350 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, image.id, options, stage]);
+  }, [projectId, image.id, options, stage, reading]);
 
-  async function recognize() {
-    if (!vision || reading) return;
+  function cancelRecognition() {
+    recognition.current?.abort();
+    recognition.current = null;
+    setReading(undefined);
+  }
+
+  async function recognize(engine: 'paddle' | 'vision') {
+    if (options.reuseText || (engine === 'vision' && !vision)) return;
+    if (lines.length && lines !== recognized?.lines && !await confirm({
+      title: t('svg.replaceLines'), message: t('svg.replaceNotice'), confirmLabel: t('svg.replaceLines'), onConfirm: async () => {},
+    })) return;
+    recognition.current?.abort();
     const controller = new AbortController();
     recognition.current = controller;
-    setReading(true);
+    setReading(engine);
+    setAttempted(true);
     setError('');
-    setStage('idle');
+    setOriginal(true);
     try {
-      const response = await api.recognizeVectorText(projectId, image.id, vision.id, controller.signal);
+      const response = await api.recognizeVectorText(projectId, image.id, engine, engine === 'vision' ? visionId : undefined, controller.signal);
       if (controller.signal.aborted) return;
-      change({ lines: response.segments.map(({ text, rect, color, bold }) =>
-        ({ text, rect, color: color || '#111111', bold: Boolean(bold) })) });
+      if (!response.segments.length && lines.length) {
+        setError(t('ocr.empty'));
+        return;
+      }
+      setRecognized({ engine, lines: response.segments, name: response.modelName, cached: response.cached, skipped: response.skipped });
+      change({ lines: response.segments });
       setSelected(0);
       setOriginal(true);
     } catch (err) {
       if (!controller.signal.aborted) setError((err as Error).message);
     } finally {
-      if (recognition.current === controller) setReading(false);
+      if (recognition.current === controller) {
+        recognition.current = null;
+        setReading(undefined);
+      }
     }
   }
 
@@ -162,7 +186,7 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
       <section>
         <div className="vector-options">
           <button aria-pressed={showSource} onClick={() => setOriginal(true)}>{t('svg.original')}</button>
-          <button aria-pressed={!showSource} disabled={!result || reading} onClick={() => { setDrawing(undefined); setOriginal(false); }}>{t(result?.svg ? 'svg.final' : 'svg.preview')}</button>
+          <button aria-pressed={!showSource} disabled={!result || !!reading} onClick={() => { setDrawing(undefined); setOriginal(false); }}>{t(result?.svg ? 'svg.final' : 'svg.preview')}</button>
         </div>
         <div className="vector-stage">
           <img src={showSource ? image.url : 'data:image/png;base64,' + result.preview} alt={t(showSource ? 'svg.original' : 'svg.preview')} />
@@ -174,18 +198,34 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
           <>{result.width} × {result.height} · {t('svg.stats', { paths: result.paths, colors: result.colors })}
             {result.svg && ' · ' + (result.bytes / 1024).toFixed(1) + ' KB'}</>}</small>
       </section>
-      <fieldset disabled={locked}>
+      <fieldset disabled={stage === 'full' || saving || loading}>
         <div className="vector-options">
-          <button aria-pressed={!editing} disabled={options.reuseText} onClick={() => { setEditing(false); setDrawing(undefined); setOriginal(false); }}>{t('svg.settings')}</button>
-          <button aria-pressed={editing} onClick={() => { setEditing(true); setOriginal(true); }}>{t('svg.editable')}</button>
+          <button aria-pressed={!editing} disabled={options.reuseText} onClick={() => { cancelRecognition(); setEditing(false); setDrawing(undefined); setOriginal(false); }}>{t('svg.settings')}</button>
+          <button aria-pressed={editing} onClick={() => {
+            setEditing(true);
+            setOriginal(true);
+            if (!attempted && !options.reuseText && !lines.length && !drawing) void recognize('paddle');
+          }}>{t('svg.editable')}</button>
         </div>
         {editing ? <div className="vector-text">
-          {!lines.length && <>
+          {!options.reuseText && <>
+            <div className="vector-options vector-engines">
+              <button aria-pressed={(reading || recognized?.engine) === 'paddle'} disabled={!!drawing || reading === 'paddle'} onClick={() => void recognize('paddle')}>{t('ocr.paddle')}</button>
+              <button aria-pressed={(reading || recognized?.engine) === 'vision'} disabled={!!drawing || !vision || reading === 'vision'} onClick={() => void recognize('vision')}>{t('ocr.vision')}</button>
+            </div>
+            {vision && <select aria-label={t('ws.visionModelAria')} value={visionId} disabled={!!reading}
+              onChange={event => setVisionId(event.target.value)}>
+              {visionModels.map(model => <option key={model.id} value={model.id}>{t('ws.visionModelOption', { name: model.name })}</option>)}
+            </select>}
             <small>{vision ? t('svg.send', { name: vision.name }) : t('svg.noVision')}</small>
-            <button className="button primary" disabled={!vision || !!drawing} onClick={recognize}>{t('svg.recognize')}</button>
+            {recognized && !reading && <small className="vector-source" role="status">
+              {recognized.name} · {recognized.cached ? t('ocr.cached') : t('ocr.count', { count: recognized.lines.length })}
+              {recognized.skipped > 0 && <span>{t('svg.skipped', { count: recognized.skipped })}</span>}
+              {!recognized.lines.length && !lines.length && <span>{t('ocr.empty')}</span>}
+            </small>}
           </>}
           <small>{t(options.reuseText ? 'svg.native' : 'svg.textHint')}</small>
-          {active && <>
+          {active && !reading && <>
             <select aria-label={t('svg.editable')} value={selected} onChange={event => selectLine(+event.target.value)}>
               {lines.map((line, i) => <option key={i} value={i}>{i + 1} / {lines.length} · {line.text}</option>)}
             </select>
@@ -201,7 +241,7 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
             </div>}
           </>}
           {!options.reuseText && <button className="button secondary" disabled={!drawing && lines.length >= 100}
-            onClick={() => { setOriginal(true); setDrawing(drawing ? undefined : 'add'); }}>
+            onClick={() => { cancelRecognition(); setOriginal(true); setDrawing(drawing ? undefined : 'add'); }}>
             {t(drawing ? 'common.cancel' : 'svg.addLine')}
           </button>}
         </div> : <>
@@ -229,8 +269,8 @@ export default function VectorDialog({ projectId, image, close, saved, vision }:
     </div>
     {error && <div role="alert">{error}</div>}
     <footer>
-      <button className="button secondary" disabled={locked} onClick={() => { setDrawing(undefined); setSelected(0); setEditing(false); change({ ...defaults, lines: [], reuseText: false }); }}>{t(options.reuseText ? 'svg.retrace' : 'svg.reset')}</button>
-      {reading ? <button className="button secondary" onClick={() => recognition.current?.abort()}>{t('common.cancel')}</button> : result?.svg ? <>
+      <button className="button secondary" disabled={locked} onClick={() => { setDrawing(undefined); setSelected(0); setEditing(false); setRecognized(undefined); setAttempted(false); change({ ...defaults, lines: [], reuseText: false }); }}>{t(options.reuseText ? 'svg.retrace' : 'svg.reset')}</button>
+      {reading ? <button className="button secondary" onClick={cancelRecognition}>{t('common.cancel')}</button> : result?.svg ? <>
         <button className="button secondary" disabled={!!drawing} onClick={download}>{t('svg.download')}</button>
         <button className="button primary" disabled={saving || !!drawing} onClick={save}>{t(saving ? 'svg.saving' : 'svg.save')}</button>
       </> : <button className="button primary" disabled={loading || !!drawing || lines.some(line => !line.text.trim())} onClick={() => {

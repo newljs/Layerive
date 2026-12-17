@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
+import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
 import { cropLocalSelection, normalizeLocalImage, normalizeSenseNovaInput, pixelRect, preserveOutsideRegion, referenceBytes, validatePlacement, validateRect } from './local-edit.mjs';
 
 const rect = { x: 25, y: 20, width: 50, height: 60 };
@@ -71,6 +72,23 @@ test('SenseNova provider copies use a valid 32px-aligned canvas without changing
   assert.equal(automatic.height % 32, 0);
   assert.ok(automatic.width >= 512 && automatic.height >= 512);
   assert.ok(Math.max(automatic.width / automatic.height, automatic.height / automatic.width) <= 3);
+});
+
+test('extra grid tolerance is limited to small SenseNova rounding differences', async () => {
+  const source = await solid(512, 512, 'white');
+  const plan = senseNova => prepareEditCanvas({}, source, ['1024x1024'], senseNova);
+  const senseNova = await plan(true);
+  const other = await plan(false);
+  const restore = async (canvas, width, height) =>
+    restoreEditCanvas(canvas, { bytes: await solid(width, height, 'green') });
+  const mismatch = { code: 'image.changedEditCanvas' };
+  await restore(senseNova, 1536, 1568);
+  await restore(senseNova, 1568, 1536);
+  await restore(other, 1000, 1008);
+  await assert.rejects(restore(other, 1536, 1568), mismatch);
+  await assert.rejects(restore(senseNova, 1536, 1567), mismatch); // off grid
+  await assert.rejects(restore(senseNova, 1024, 1056), mismatch); // over 3%
+  await assert.rejects(restore(senseNova, 3296, 3200), mismatch); // within 3%, beyond one step per axis
 });
 
 test('local edit API: ordered dual-image inputs across providers, history, failures and cancellation', { timeout: 60000 }, async (t) => {

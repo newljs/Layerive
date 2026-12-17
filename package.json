@@ -1,6 +1,6 @@
 {
   "name": "layerive",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Local-first AI image creation workspace",
   "license": "LGPL-3.0-or-later",
   "author": {
@@ -28,6 +28,9 @@
   },
   "dependencies": {
     "@visioncortex/vtracer": "1.0.0",
+    "onnxruntime-web": "1.31.1",
+    "paddleocr": "1.2.1",
+    "pdfmarkdown-ppocrv5-models": "1.0.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "sharp": "0.35.4"
@@ -53,6 +56,7 @@
     },
     "files": [
       "electron/**/*",
+      "!node_modules/{onnxruntime-web,onnxruntime-common,paddleocr,pdfmarkdown-ppocrv5-models}/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -73,6 +77,14 @@
         "to": "app/node_modules",
         "filter": [
           "sharp/**/*",
+          "pdfmarkdown-ppocrv5-models/**/*",
+          "paddleocr/package.json",
+          "paddleocr/dist/index.mjs",
+          "onnxruntime-common/package.json",
+          "onnxruntime-common/dist/esm/**/*",
+          "onnxruntime-web/package.json",
+          "onnxruntime-web/dist/ort.node.min.mjs",
+          "onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}",
           "@visioncortex/vtracer/**/*",
           "@img/**/*",
           "detect-libc/**/*",

@@ -174,6 +174,73 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     await until(async () => { task = await request(prefix + '/tasks/' + started.taskId); return task.status !== 'generating'; });
     return task;
   }
+  await t.test('PaddleOCR runs offline, keeps its own cache and bypasses vision planning for direct edits', async () => {
+    const before = calls.length;
+    // Vector strokes keep the fixture independent of the system font collection.
+    const label = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480">
+      <rect width="640" height="480" fill="white"/>
+      <g transform="translate(155 166)" fill="none" stroke="#123456" stroke-width="10">
+        <path id="two" d="M0 28 Q0 0 28 0 C58 0 64 26 46 46 L0 98 V100 H59"/>
+        <ellipse cx="110" cy="50" rx="29" ry="50"/>
+        <path d="M160 28 Q160 0 188 0 C218 0 224 26 206 46 L160 98 V100 H219"/>
+        <path d="M298 22 C294 -12 241 -12 241 55 C241 115 299 112 299 68 C299 29 244 31 242 67"/>
+      </g></svg>`)).png().toBuffer();
+    const upload = await request(prefix + '/images', { data: label.toString('base64'), mimeType: 'image/png' }, 201);
+    const local = { imageId: upload.project.currentImageId, engine: 'paddle', visionModelId: 'missing' };
+    const recognize = args => request(prefix + '/recognize-text', args);
+    const first = await recognize(local);
+    assert.equal(first.cached, false);
+    assert.equal(first.segments[0]?.text, '2026');
+    const { rect } = first.segments[0];
+    assert.ok(rect.x > 15 && rect.x < 30 && rect.width > 40 && rect.width < 60);
+    assert.deepEqual(await recognize(local), { ...first, cached: true });
+    const svg = await recognize({ ...local, purpose: 'svg' });
+    assert.equal(svg.cached, true);
+    assert.deepEqual(svg.segments, [{ text: '2026', rect, color: '#123456', bold: false }]);
+    const second = await request(prefix + '/images', { data: label.toString('base64'), mimeType: 'image/png' }, 201);
+    const svgFirst = { ...local, imageId: second.project.currentImageId };
+    assert.equal((await recognize({ ...svgFirst, purpose: 'svg' })).cached, false);
+    assert.deepEqual(await recognize(svgFirst), { ...first, cached: true });
+    assert.equal(calls.length, before);
+    assert.equal((await request(prefix + '/recognize-text', { ...local, engine: 'invalid' }, 400)).code, 'ocr.engine');
+    const edited = await finished(await request(prefix + '/plugins/layerive.edit-text/run', {
+      ...local, modelId: 'image', segments: [{ ...first.segments[0], text: '2027' }],
+    }, 202));
+    assert.equal(edited.status, 'success', edited.error);
+    const output = (await request(prefix)).project.currentImageId;
+    const inherited = await recognize({ ...local, imageId: output });
+    assert.equal(inherited.cached, true);
+    assert.equal(inherited.segments[0].originalText, '2027');
+    assert.deepEqual(inherited.segments[0].rect, rect);
+    const editedSvg = await recognize({ ...local, imageId: output, purpose: 'svg' });
+    assert.equal(editedSvg.cached, true);
+    assert.deepEqual(editedSvg.segments, [{ ...svg.segments[0], text: '2027' }]);
+    const manual = await finished(await request(prefix + '/edit-text', {
+      ...local, engine: 'manual', modelId: 'image', segments: [{ manual: true, rect, text: '2028' }],
+    }, 202));
+    assert.equal(manual.status, 'success', manual.error);
+    const manualOutput = (await request(prefix)).project.currentImageId;
+    assert.equal((await recognize({ ...local, imageId: manualOutput })).cached, false);
+    assert.deepEqual(calls.slice(before), ['/images/edits', '/images/edits']);
+    visionOverride = { segments: [{ text: 'AI', rect, color: '#772255', bold: true }] };
+    try {
+      const vision = { ...local, engine: 'vision', visionModelId: 'vision' };
+      const ai = await recognize(vision);
+      assert.equal(ai.cached, false);
+      assert.equal(ai.segments[0].text, 'AI');
+      const aiSvg = await recognize({ ...vision, purpose: 'svg' });
+      assert.equal(aiSvg.cached, true);
+      assert.deepEqual(aiSvg.segments, visionOverride.segments);
+      const reverse = { ...vision, imageId: svgFirst.imageId };
+      assert.equal((await recognize({ ...reverse, purpose: 'svg' })).cached, false);
+      const editor = await recognize(reverse);
+      assert.equal(editor.cached, true);
+      assert.equal(editor.segments[0].originalText, 'AI');
+      assert.equal(editor.segments[0].color, '#772255');
+      assert.equal(calls.length, before + 4);
+      assert.deepEqual((await recognize(local)).segments, first.segments);
+    } finally { visionOverride = undefined; }
+  });
   await t.test('canvas-preserving edits use the source frame and reject reframed output', async () => {
     const solid = (width, height, background) =>
       sharp({ create: { width, height, channels: 3, background } }).png().toBuffer();
@@ -197,6 +264,23 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
       assert.deepEqual([meta.width, meta.height], [width, height]);
       return bytes;
     }
+
+    const landscape = await upload(await solid(1164, 655, '#bb0066'));
+    senseNovaEdit = async (input, inputImage) => {
+      assert.equal(input.size, 'auto');
+      const meta = await sharp(inputImage).metadata();
+      assert.deepEqual([meta.width, meta.height], [1184, 672]);
+      return sharp(await solid(2720, 1504, '#44bb55'))
+        .composite([{ input: await solid(16, 1504, '#ff0000'), left: 0, top: 0 }]).png().toBuffer();
+    };
+    const textEdit = await finished(await request(prefix + '/edit-text', {
+      ...input, imageId: landscape, modelId: 'sensenova', params: { size: '2720x1536', count: 1 },
+    }, 202));
+    assert.equal(textEdit.status, 'success', textEdit.error);
+    const edited = await dimensionsOfCurrent(1164, 655, 'edit_text');
+    const pixels = await sharp(edited).removeAlpha().raw().toBuffer();
+    assert.ok(pixels[0] > 240, 'keep the generated left edge without cropping');
+    assert.deepEqual([...pixels.subarray(-3)], [68, 187, 85]);
 
     const poster = await upload(await solid(1792, 2400, '#bb0066'));
     senseNovaEdit = async (input, inputImage) => {
@@ -235,6 +319,9 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     const reframed = await enhance(poster);
     assert.equal(reframed.status, 'failed');
     assert.equal(reframed.errorCode, 'image.changedEditCanvas');
+    const { logs } = await request(prefix + '/model-logs');
+    const [returned] = logs.find(log => log.taskId === reframed.id && log.modelType === 'image').response.outputs;
+    assert.deepEqual([returned.width, returned.height], [1696, 2528]);
     const after = await request(prefix);
     assert.equal(after.project.currentImageId, before.project.currentImageId);
     assert.equal(after.versions.length, before.versions.length);

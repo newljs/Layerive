@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createZip } from './zip.mjs';
 import { makeDemoPng } from './png.mjs';
+import { paddleModel } from './paddle-ocr.mjs';
 import sharp from 'sharp';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -35,7 +36,8 @@ test('project import validates archive paths and remaps self-contained data', { 
   t.after(async () => {
     if (child.exitCode == null) { const exited = once(child, 'exit'); child.kill(); await exited; }
   });
-  for (let i = 0; i < 100 && !/127\.0\.0\.1:\d+/.test(logs); i += 1) await pause(30);
+  const startupDeadline = Date.now() + 10000;
+  while (child.exitCode == null && Date.now() < startupDeadline && !/127\.0\.0\.1:\d+/.test(logs)) await pause(30);
   const base = logs.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
   assert.ok(base, logs);
   const post = async (endpoint, input, expected) => {
@@ -54,10 +56,13 @@ test('project import validates archive paths and remaps self-contained data', { 
 
   const bytes = makeDemoPng('import fixture', 24, 16);
   const exportedId = 'source-image';
+  const lines = [{ text: '中&<A>', rect: { x: 5, y: 10, width: 90, height: 30 }, color: '#228844', bold: true }];
   const imported = await post('/projects/import', {
     data: createZip([
       { name: 'project.json', data: Buffer.from(JSON.stringify({
         project: { name: 'fixture', current_image_id: exportedId, draft_json: JSON.stringify({ inputImageId: exportedId }) },
+        textRecognitions: [{ image_id: exportedId, vision_model_id: paddleModel.id, vision_model_fingerprint: paddleModel.fingerprint,
+          model_name: paddleModel.name, segments_json: JSON.stringify(lines), created_at: new Date().toISOString() }],
         images: [{ id: exportedId, project_id: 'old', source_type: 'upload', file_path: 'uploads/fixture.png', mime_type: 'image/png', width: 24, height: 16, file_size: bytes.length, created_at: new Date().toISOString() }],
       })) },
       { name: 'files/uploads/fixture.png', data: bytes },
@@ -71,8 +76,10 @@ test('project import validates archive paths and remaps self-contained data', { 
     const project = '/projects/' + imported.project.id;
     const options = { imageId: imported.images[0].id, mode: 'art', quality: 'standard', detail: 7, smooth: 4 };
     await post(project + '/vectorize', { ...options, quality: 'unbounded' }, 422);
-    const lines = [{ text: '中&<A>', rect: { x: 5, y: 10, width: 90, height: 30 }, color: '#228844', bold: true }];
-    const result = await post(project + '/vectorize', { ...options, lines }, 200);
+    const cached = await post(project + '/recognize-text', { imageId: options.imageId, engine: 'paddle', purpose: 'svg' }, 200);
+    assert.equal(cached.cached, true);
+    assert.deepEqual(cached.segments, lines);
+    const result = await post(project + '/vectorize', { ...options, lines: cached.segments }, 200);
     assert.match(result.svg, /<text .*中&amp;&lt;A&gt;<\/text>/);
     assert.match(result.svg, /viewBox="0 0 24 16"/);
     assert.match(result.svg, /<path /);
@@ -90,6 +97,10 @@ test('project import validates archive paths and remaps self-contained data', { 
       assert.match(download.headers.get('Content-Disposition'), /attachment/);
       assert.equal(await download.text(), result.svg);
       const url = '/projects/' + item.project.id;
+      const editor = await post(url + '/recognize-text', { imageId: item.versions[0].inputs[0].id, engine: 'paddle' }, 200);
+      assert.equal(editor.cached, true);
+      assert.equal(editor.segments[0].originalText, lines[0].text);
+      assert.equal(editor.segments[0].bold, true);
       const imageId = item.project.currentImageId;
       const saved = await (await fetch(base + '/api' + url + '/vectors/' + imageId + '?text=1')).json();
       assert.equal(saved.lines[0].text, lines[0].text);

@@ -37,6 +37,11 @@
 .vector-text .vector-format input[type=color] { width: 46px; height: 30px; cursor: pointer; border: 1px solid var(--line); background: var(--paper); border-radius: 6px; }
 .vector-body:has(.vector-text) .vector-stage { min-height: clamp(300px, 55dvh, 610px); }
 .vector-text button.button { display: block; font-size: 12px; }
+.vector-text .vector-engines button { padding-inline: 5px; white-space: normal; }
+.vector-text .vector-source { color: var(--accent); overflow-wrap: anywhere; }
+.vector-source span { display: block; color: var(--muted); }
+.vector-text .vector-engines + small { margin-top: 0; }
+.vector-text select { max-width: 100%; }
 .vector-body fieldset { min-width: 0; margin: 0; padding: 22px; border: 0; }
 .vector-body strong, .vector-body label { display: block; font-weight: 650; margin: 20px 0 9px; }
 .vector-body strong:first-child { margin-top: 0; }

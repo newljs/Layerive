@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { httpError } from './http-request.mjs';
-import { normalizeSenseNovaInput } from './local-edit.mjs';
+import { normalizeSenseNovaInput, SENSENOVA_SIZE_STEP } from './local-edit.mjs';
 
 const decodeOptions = { limitInputPixels: 40_000_000, failOn: 'warning' };
 const formats = ['png', 'jpeg', 'webp'];
@@ -36,7 +36,19 @@ export async function prepareEditCanvas(image, bytes, sizes, senseNova) {
   };
 }
 
-export async function restoreEditCanvas({ source, canvas }, output) {
+function matchesFrame(result, frame, senseNova) {
+  const distance = ratioDistance(result, frame);
+  if (distance <= Math.log(1.01)) return true;
+
+  // SenseNova's auto output can land on a different 32px grid size from
+  // the input. Allow one step per axis around a single uniform scale,
+  // capped at 3% so small images cannot admit large changes of aspect.
+  const step = SENSENOVA_SIZE_STEP;
+  if (!senseNova || result.width % step || result.height % step || distance > Math.log(1.03)) return false;
+  return Math.abs(result.width * frame.height - result.height * frame.width) <= step * (frame.width + frame.height);
+}
+
+export async function restoreEditCanvas({ source, canvas, image }, output) {
   const result = sharp(output.bytes, decodeOptions);
   const { format, autoOrient, orientation, pages } = await result.metadata().catch(() => ({}));
   if (!autoOrient?.width || !autoOrient.height || !formats.includes(format) || pages > 1) {
@@ -45,8 +57,8 @@ export async function restoreEditCanvas({ source, canvas }, output) {
   // Accept minor rounding differences and the original aspect ratio when a
   // provider already reversed its own canvas alignment. Both frames cover the
   // full source image, so there is no padding to include in the saved output.
-  const tolerance = Math.log(1.01);
-  if (ratioDistance(autoOrient, canvas) > tolerance && ratioDistance(autoOrient, source) > tolerance) {
+  const senseNova = image?.senseNovaNormalized;
+  if (!matchesFrame(autoOrient, canvas, senseNova) && !matchesFrame(autoOrient, source, senseNova)) {
     throw httpError(422, 'image.changedEditCanvas', '图片模型改变了画布比例，已保留原图。请重试或更换图片编辑模型。');
   }
   const mimeType = 'image/' + format;

@@ -126,7 +126,9 @@ services:
 2. **Create a project.** Enter a prompt to generate an image, or upload or paste an image to edit.
 3. **Choose a result.** Pick a candidate to keep editing, or start a branch from an earlier version.
 
-The demo model works without an API key. Regional editing, text editing, and fusion also require a vision model that accepts images.
+The demo model works without an API key. Regional editing, fusion and AI recognition also require a vision model that accepts images.
+
+**Edit text** starts with bundled PaddleOCR (PP-OCRv5 Mobile) on your CPU. Local recognition needs no Python, discrete GPU or API key. Click a box to edit its text or clear the replacement field to delete it. You can draw a box even while recognition is running. For complex lettering, choose a vision model and click **AI recognition** to send it the image. Submitting an edit still sends the image and instructions to the selected image editing model and may incur charges.
 
 ## Local tools
 
@@ -183,7 +185,7 @@ Difference analysis and merging support up to 24 megapixels per image. Analysis 
 | --- | --- |
 | Batch generation or editing | Use a prompt list or variable template for 2–50 images. Cancel and keep completed results. |
 | Fusion | Drop a reference image onto the canvas to change an outfit, transfer a pose, or make a group photo. |
-| Convert to SVG | Select a picture and choose **Convert to SVG** to trace icons, line art or illustrations locally. Choose **Posters & small text** to preserve fine strokes at the cost of larger files and stepped edges when enlarged. Download the SVG or save a new version. Text defaults to paths. In **Editable text**, draw boxes manually or use your selected vision model. Review the boxes before exporting. Reopen **Convert to SVG** on a saved version to edit its text. Fonts and reconstructed backgrounds may differ. Gradients and translucency are simplified. |
+| Convert to SVG | Select a picture and choose **Convert to SVG** to trace icons, line art or illustrations locally. Choose **Posters & small text** to preserve fine strokes at the cost of larger files and stepped edges when enlarged. Download the SVG or save a new version. Text defaults to paths. Opening **Editable text** uses local PaddleOCR and shares the image’s recognition cache with **Edit text** in both directions. You can draw boxes manually or choose AI recognition. Reusing vision results for SVG requires matching model settings and text positions. Check boxes, colors and weights before exporting. Reopen **Convert to SVG** on a saved version to edit its text. Fonts and reconstructed backgrounds may differ. Gradients and translucency are simplified. |
 | Cleanup and extraction | Remove objects, text, or backgrounds, or extract clothes, accessories, patterns, or backgrounds. |
 | Finishing tools | Outpaint, improve clarity, remove watermarks, colorize photos or drawings, or turn photos into line art. |
 | Logs and plugins | Inspect model requests or add an image operation with JSON. [Plugin guide](docs/image-plugins.md) |
