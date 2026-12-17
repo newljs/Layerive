@@ -268,15 +268,25 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     const landscape = await upload(await solid(1164, 655, '#bb0066'));
     senseNovaEdit = async (input, inputImage) => {
       assert.equal(input.size, 'auto');
+      assert.equal(input.prompt_extend, false);
+      assert.match(input.prompt, /#bb0066/);
+      assert.match(input.prompt, /RGB.*白平衡.*Gamma/);
+      assert.match(input.prompt, /将“old”替换为“new”/);
+      assert.equal(input.prompt.match(/x=11.0%/g)?.length, 1);
+      assert.doesNotMatch(input.prompt, /新增文字|删除文字/);
       const meta = await sharp(inputImage).metadata();
       assert.deepEqual([meta.width, meta.height], [1184, 672]);
       return sharp(await solid(2720, 1504, '#44bb55'))
         .composite([{ input: await solid(16, 1504, '#ff0000'), left: 0, top: 0 }]).png().toBuffer();
     };
     const textEdit = await finished(await request(prefix + '/edit-text', {
-      ...input, imageId: landscape, modelId: 'sensenova', params: { size: '2720x1536', count: 1 },
+      ...input, imageId: landscape, engine: 'paddle',
+      segments: [{ ...input.segments[0], rect: { x: 11, y: 8, width: 32, height: 9 } }],
+      modelId: 'sensenova', params: { size: '2720x1536', count: 1 },
     }, 202));
     assert.equal(textEdit.status, 'success', textEdit.error);
+    const textLog = (await request(prefix + '/model-logs')).logs.find(log => log.taskId === textEdit.id && log.modelType === 'image');
+    assert.equal(textLog.request.prompt_extend, false);
     const edited = await dimensionsOfCurrent(1164, 655, 'edit_text');
     const pixels = await sharp(edited).removeAlpha().raw().toBuffer();
     assert.ok(pixels[0] > 240, 'keep the generated left edge without cropping');
@@ -285,6 +295,8 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
     const poster = await upload(await solid(1792, 2400, '#bb0066'));
     senseNovaEdit = async (input, inputImage) => {
       assert.equal(input.size, 'auto');
+      assert.equal(input.prompt_extend, false);
+      assert.match(input.prompt, /只改善细节/);
       const meta = await sharp(inputImage).metadata();
       assert.deepEqual([meta.width, meta.height], [1792, 2400]);
       return solid(896, 1200, '#bb0066');
@@ -338,6 +350,12 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
         params: { size: '1664x2496', count: 1 }, ...extra,
       };
       senseNovaEdit = async (input, inputImage) => {
+        assert.equal(input.prompt_extend, operation === 'recipe_colorize');
+        assert.equal(input.prompt.includes('禁止全图调色'), operation !== 'recipe_colorize');
+        if (operation === 'edit_text') {
+          assert.match(input.prompt, /将“原文”替换为“新文字”/);
+          assert.match(input.prompt, /局部样式参考.*按指令编辑图1/);
+        }
         const metadata = await sharp(inputImage).metadata();
         assert.deepEqual([metadata.width, metadata.height], [1792, 2400]);
         assert.equal(input.images.length, extra.referenceImageId || extra.fields ? 2 : 1);
@@ -355,7 +373,10 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
       assert.equal(unchanged.project.currentImageId, saved.project.currentImageId);
       assert.equal(unchanged.versions.length, saved.versions.length);
     }
-    senseNovaEdit = async (_input, inputImage) => {
+    senseNovaEdit = async (input, inputImage) => {
+      assert.equal(input.prompt_extend, false);
+      assert.match(input.prompt, /原图范围内不重绘/);
+      assert.doesNotMatch(input.prompt, /不扩图/);
       const meta = await sharp(inputImage).metadata();
       assert.deepEqual([meta.width, meta.height], [2048, 2048]);
       return solid(256, 256, '#bb0066');

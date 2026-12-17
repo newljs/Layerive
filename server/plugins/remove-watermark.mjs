@@ -18,7 +18,7 @@ async function prepare(host, image, { visionModel }) {
   }
   const locations = watermarks.map((item) => String(item.location || item.coverage || item.appearance || '').trim()).filter(Boolean).join('；');
   const fallback = `移除图片中覆盖在画面上的水印${locations ? `（位置：${locations}）` : ''}，仅修复水印所遮挡的区域并自然补全背景纹理、边缘和细节。严格保留人物、主体、产品、原有设计文字、构图、风格、光影、颜色和图片尺寸；不要删除画面本身的招牌、产品 logo、海报正文或其他非水印文字。`;
-  const prompt = `${String(planned.edit_prompt || planned.prompt || fallback).trim()}\n严格约束：只移除经视觉识别确认的覆盖式水印并修复其遮挡区域；其余画面不得改动。`;
+  const prompt = String(planned.edit_prompt || planned.prompt || fallback).trim();
   return { image, prompt };
 }
 

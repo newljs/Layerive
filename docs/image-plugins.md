@@ -91,11 +91,13 @@
 
 prepare 返回的 image 沿用模型适配层输入形式。双图使用主图对象的 referenceImages 数组；顺序固定为主图、参考图，不能丢弃参考图静默降级。inputs 为附加版本关系数组，例如 [{ imageId, role: 'fusion_reference' }]；宿主再次验证图片属于当前项目后写入，source 关系由宿主自动写入。
 
-局部修改有参考图时返回 source / rect 并使用 preserveOutput。删除元素的 selection / people / clutter / room 返回 source / rect，或 source / regions / protectedRegions。text 场景直接使用规范化原图与固定文字/数字/水印/logo（含纯图形 logo）清理提示词，不调用视觉模型；返回 outputDimensions，processOutput 用 Sharp 将完整结果转为原尺寸 PNG（validating 阶段），不进行像素回填或边缘羽化，也不保证其他内容逐像素一致。创建时忽略 visionModelId（包括过期 ID），初始阶段为 generating；无需视觉配置/凭据。插件版本为 1.1.0，共用原取消、日志及版本事务。融合不使用像素回填。纯文字局部修改保持旧行为，不额外回填。
+局部修改有参考图时返回 source / rect 并使用 preserveOutput。删除元素的 selection / people / clutter / room 返回 source / rect，或 source / regions / protectedRegions。text 场景直接使用规范化原图与固定文字/数字/水印/logo（含纯图形 logo）清理提示词，不调用视觉模型；返回 outputDimensions，processOutput 用 Sharp 将完整结果转为原尺寸 PNG（validating 阶段），不进行像素回填或边缘羽化，也不保证其他内容逐像素一致。创建时忽略 visionModelId（包括过期 ID），初始阶段为 generating；无需视觉配置/凭据。插件版本为 1.3.0，共用原取消、日志及版本事务。融合不使用像素回填。纯文字局部修改保持旧行为，不额外回填。
 
 multipleImages 是插件需求说明，不表示用户配置的兼容服务已通过能力验证。现有图片服务仍通过实际协议请求判断是否支持多图，失败则报告错误。
 
-文字编辑插件 1.2.0 和 `recognize-text` 使用 `engine` 区分来源。旧客户端省略或传 `vision` 使用原视觉模型识别与规划。工作台默认显式传 `paddle`，从本机 Worker 获得文字及百分比框，提交时直接生成保色、位置、样式约束提示词。仅手动改字提交 `manual`，不产生整图缓存。两种直接改字都从 generating 开始，忽略 visionModelId。工作台 SVG 文字识别通过 `purpose: "svg"` 复用相同引擎与缓存。飞桨共用完整快照。大模型的专项位置缓存可在无普通缓存时供改字读取，已有普通缓存也可在位置有效时供 SVG 读取。
+宿主在 `preparePluginGeneration` 中按 `server/edit-fidelity.mjs` 的操作范围追加保色约束。改字、去水印、删除元素、局部修改（含批量）、去背景、融合、变清晰与扩图使用此策略，在日日新图片接口明确传 `prompt_extend: false`。上色与线稿、提取素材和通用生成不受影响。扩图也保护原图，不能仅凭 `preserveCanvas` 决定扩写开关。
+
+文字编辑插件 1.3.0 和 `recognize-text` 使用 `engine` 区分来源。旧客户端省略或传 `vision` 使用视觉模型识别，规划时只补充局部样式和定位。最终提示词总是包含逐项修改清单及已有坐标，按当前输入图采样最多六个代表色，提示保持原有颜色和字形效果。未修改区域的颜色仍可能随模型输出变化。工作台默认显式传 `paddle`，从本机 Worker 获得文字及百分比框，提交时直接生成保色、位置、样式约束提示词。仅手动改字提交 `manual`，不产生整图缓存。两种直接改字都从 generating 开始，忽略 visionModelId。工作台 SVG 文字识别通过 `purpose: "svg"` 复用相同引擎与缓存。飞桨共用完整快照。大模型的专项位置缓存可在无普通缓存时供改字读取，已有普通缓存也可在位置有效时供 SVG 读取。
 
 `outputMetadata.textRecognition` 是目前唯一支持的输出元数据，使用 `host.textRecognitionSnapshot(model, segments)` 构造。包含模型 ID、配置指纹、名称和规范化文字分段；成功事务为每张输出写入识别缓存（包括空快照）。插件不访问数据库，不提供任意 SQL 或事务回调；失败/取消不写输出缓存。增加其他元数据种类时，需先扩展宿主的存储契约。
 

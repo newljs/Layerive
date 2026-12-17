@@ -161,6 +161,7 @@ AbortSignal.timeout = ms => original(ms === 120000 ? 1500 : ms === 240000 ? 3000
       assert.equal(form.get('n'), '1'); assert.notEqual(form.get('background'), 'transparent'); prompt = form.get('prompt');
     } else {
       const body = JSON.parse(imageCalls[0].bytes); prompt = body.prompt || body.input.find(item => item.type === 'text').text;
+      if (imageFormats[index] === 'sensenova') assert.equal(body.prompt_extend, false);
       if (body.n) assert.equal(body.n, 1);
     }
     assert.match(prompt, rules[index]);

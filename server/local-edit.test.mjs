@@ -187,6 +187,7 @@ test('local edit API: ordered dual-image inputs across providers, history, failu
       prompt = form.get('prompt');
     } else {
       const body = JSON.parse(call.bytes);
+      if (protocol === 'sensenova') assert.equal(body.prompt_extend, false);
       prompt = protocol === 'gemini_interactions' ? body.input.find(item => item.type === 'text').text : body.prompt;
       if (protocol === 'gemini_interactions') images = body.input.filter(item => item.type === 'image').map(item => Buffer.from(item.data, 'base64'));
       else {

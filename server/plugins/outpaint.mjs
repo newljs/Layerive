@@ -10,7 +10,7 @@ function create(host, input) {
   const direction = width / height > (image.width || width) / (image.height || height) ? '向左右扩展画面' : width / height < (image.width || width) / (image.height || height) ? '向上下扩展画面' : '向四周自然补全画面';
   const prompt = [
     `以输入图片为核心，${direction}，将最终画布扩展为 ${size}。`,
-    '完整保留原图的人物、主体、文字、物体、构图、细节和风格。原图范围内保留已有的色相、饱和度、明暗关系和光影，避免裁切、重绘和统一调色。',
+    '完整保留原图的人物、主体、文字、物体、构图、细节和风格。',
     '仅在新增画布区域延展背景、场景、纹理和必要元素。以对应原图边缘的颜色、亮度、纹理和光照为基准自然延续，保持透视一致，使接缝处看不出色带、色差或明暗跳变。',
     '不要添加不相关的新主体、文字、水印或边框。',
   ].join('\n');

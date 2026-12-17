@@ -293,6 +293,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
     assert.equal((await finished(fixture.projectId, started.taskId)).status, 'success');
     const body = imageBodiesSince(mark)[0];
     assert.equal(body.size, 'auto');
+    assert.equal(body.prompt_extend, true);
     assert.equal(body.n, 1);
     assert.equal(body.images.length, 1);
     const match = body.images[0].image_url.match(/^data:(image\/(?:png|jpeg));base64,(.+)$/);
@@ -320,7 +321,7 @@ test('generate API: automatic multi-image intent, concurrency, retry, ZIP and pr
     assert.equal(task.status, 'success', task.error);
     const bodies = imageBodiesSince(mark);
     assert.equal(bodies.length, 2);
-    assert.ok(bodies.every((body) => body.n === 1 && body.prompt === '同一只橙猫的普通候选'));
+    assert.ok(bodies.every((body) => body.n === 1 && body.prompt_extend === true && body.prompt === '同一只橙猫的普通候选'));
     const bundle = await request(`/projects/${fixture.projectId}`);
     const result = bundle.messages.find((message) => message.type === 'result');
     assert.equal(result.content.promptMode, 'same');

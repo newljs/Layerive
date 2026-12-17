@@ -22,6 +22,7 @@ import { renderMerge, validateMerge } from './version-merge.mjs';
 import { renderBasic, validateBasic } from './basic-tools.mjs';
 import { createWorkflows } from './workflows/engine.mjs';
 import { positioned, savedLines, svgRecognition, vectorTextPrompt } from './vector-text.mjs';
+import { precisionEditConstraints, textColorReference } from './edit-fidelity.mjs';
 import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
 import { archivePathWithin, backupArchiveEntries, collectFiles, installBackup, invalidArchive,
   safeArchiveRelative, stageBackup, streamZipResponse, withArchiveTransfer, withUploadedArchive } from './archives.mjs';
@@ -499,7 +500,7 @@ async function callOpenAi(model, prompt, params, inputImage, signal) {
       return { image_url: `data:${normalized.mime_type};base64,${normalized.buffer.toString('base64')}` };
     }));
     headers['Content-Type'] = 'application/json';
-    requestBody = JSON.stringify({ model: model.model, prompt, n: 1, size: 'auto', images, response_format: 'b64_json', output_format: 'png', prompt_extend: true, watermark: false });
+    requestBody = JSON.stringify({ model: model.model, prompt, n: 1, size: 'auto', images, response_format: 'b64_json', output_format: 'png', prompt_extend: !inputImage.precisionEdit, watermark: false });
   } else if (inputImage) {
     const form = new FormData();
     form.append('model', model.model);
@@ -715,6 +716,7 @@ async function callImageWithRetry(model, prompt, params, inputImage, signal, log
       model: model.model,
       params,
       hasInputImage: Boolean(inputImage),
+      ...(isSenseNovaImageModel(model) ? { prompt_extend: !inputImage?.precisionEdit } : {}),
       inputImageCount: providerInputs(inputImage).length,
       inputDimensions: inputImage?.width && inputImage?.height ? { width: inputImage.width, height: inputImage.height } : null,
     },
@@ -1495,15 +1497,25 @@ async function verifiedImageOutput(output) {
 
 async function preparePluginGeneration(definition, host, source, state, model, params) {
   const prepared = await preparePlugin(definition, host, source, state);
-  if (!definition.preserveCanvas) return { prepared, image: prepared.image, params, editCanvas: null };
-  const bytes = await providerInputBytes(prepared.image);
-  const editCanvas = await prepareEditCanvas(prepared.image, bytes, imageOptions(model).sizes, isSenseNovaImageModel(model));
-  prepared.prompt += '\n画布约束：保持图1原有画幅、四条边界与主体布局，不添加边框，不扩图，不裁切；只输出编辑后的图1。';
+  const constraints = precisionEditConstraints(definition.operation);
+  let image = prepared.image;
+  let editCanvas = null;
+  if (constraints) prepared.prompt += '\n' + constraints;
+  if (definition.preserveCanvas) {
+    const bytes = await providerInputBytes(image);
+    editCanvas = await prepareEditCanvas(image, bytes, imageOptions(model).sizes, isSenseNovaImageModel(model));
+    if (definition.operation === 'edit_text') {
+      const reference = await textColorReference(bytes);
+      if (reference) prepared.prompt += '\n' + reference;
+      host.signal.throwIfAborted();
+    }
+    image = { ...editCanvas.image, editCanvasSource: editCanvas.source };
+    params = { ...params, size: editCanvas.size };
+    prepared.prompt += '\n画布约束：保持图1原有画幅、四条边界与主体布局，不添加边框，不扩图，不裁切；只输出编辑后的图1。';
+  }
+  if (constraints) image = { ...image, precisionEdit: true };
   host.updateTask({ effectivePrompt: prepared.prompt });
-  return {
-    prepared, image: { ...editCanvas.image, editCanvasSource: editCanvas.source },
-    params: { ...params, size: editCanvas.size }, editCanvas,
-  };
+  return { prepared, image, params, editCanvas };
 }
 
 async function finishPluginOutput(definition, host, prepared, editCanvas, output) {
