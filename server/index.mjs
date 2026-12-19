@@ -21,7 +21,7 @@ import { signVector, validateVector, vectorize } from './vector.mjs';
 import { renderMerge, validateMerge } from './version-merge.mjs';
 import { renderBasic, validateBasic } from './basic-tools.mjs';
 import { createWorkflows } from './workflows/engine.mjs';
-import { positioned, savedLines, svgRecognition, vectorTextPrompt } from './vector-text.mjs';
+import { positioned, sampleLineColors, savedLines, svgRecognition, vectorTextPrompt } from './vector-text.mjs';
 import { precisionEditConstraints, textColorReference } from './edit-fidelity.mjs';
 import { prepareEditCanvas, restoreEditCanvas } from './edit-canvas.mjs';
 import { archivePathWithin, backupArchiveEntries, collectFiles, installBackup, invalidArchive,
@@ -1161,6 +1161,15 @@ async function recognizeImageText(projectId, input, signal) {
   const svgKey = 'svg:' + ordinaryKey;
   const cacheKey = forSvg && !local ? svgKey : ordinaryKey;
 
+  async function recognitionResult(segments, cached) {
+    if (!forSvg) return { modelName, cached, segments };
+    const projection = svgRecognition(segments);
+    // The Paddle worker already sampled fresh results. Existing snapshots can
+    // predate colour sampling or come from a different image before a text edit.
+    if (cached || !local) await sampleLineColors(projectImagePath(image), projection.segments, signal);
+    return { modelName, cached, ...projection };
+  }
+
   function cachedSegments(key) {
     const row = db.prepare(`SELECT segments_json FROM text_recognitions
       WHERE image_id = ? AND vision_model_id = ? AND vision_model_fingerprint = ?`)
@@ -1178,12 +1187,12 @@ async function recognizeImageText(projectId, input, signal) {
   const cached = cachedSegments(cacheKey);
   if (local && cached) {
     const segments = textSegments(cached, true);
-    return { modelName, cached: true, ...(forSvg ? svgRecognition(segments) : { segments }) };
+    return recognitionResult(segments, true);
   }
   if (!local) {
     if (forSvg) {
       const located = cached?.length && cached.every(positioned) ? cached : cachedSegments(ordinaryKey);
-      if (located?.every(positioned)) return { modelName, cached: true, ...svgRecognition(located) };
+      if (located?.every(positioned)) return recognitionResult(located, true);
     } else {
       if (cached) return { modelName, cached: true, segments: textSegments(cached, true) };
       const located = cachedSegments(svgKey);
@@ -1218,7 +1227,7 @@ async function recognizeImageText(projectId, input, signal) {
       segments_json = excluded.segments_json,
       created_at = excluded.created_at
   `).run(image.id, cacheKey, fingerprint, visionModel.name, JSON.stringify(segments), now());
-  return { modelName, cached: false, ...(forSvg ? svgRecognition(segments) : { segments }) };
+  return recognitionResult(segments, false);
 }
 
 function createImagePluginHost(projectId, config = readModels()) {

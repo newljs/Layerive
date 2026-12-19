@@ -4,11 +4,28 @@ import { VectorTextOverlay } from './VectorTextOverlay';
 import { Icon } from './Icon';
 import { useLanguage } from './i18n';
 import { useConfirm } from './ConfirmDialog';
+import { strokeColor } from '../server/vector-color.mjs';
 import type { ProjectBundle, ProjectImage } from './types';
 import './vector.css';
 
 const defaults: VectorOptions = { mode: 'auto', quality: 'standard', detail: 5, smooth: 4 };
 const sizes = { fast: 1024, standard: 2048, high: 4096 };
+
+function drawnColor(image: HTMLImageElement | null, rect: VectorLine['rect']) {
+  if (!image?.complete || !image.naturalWidth) return;
+  const left = Math.floor(rect.x * image.naturalWidth / 100);
+  const top = Math.floor(rect.y * image.naturalHeight / 100);
+  const width = Math.ceil((rect.x + rect.width) * image.naturalWidth / 100) - left;
+  const height = Math.ceil((rect.y + rect.height) * image.naturalHeight / 100) - top;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(width, 1024);
+  canvas.height = Math.min(height, 384);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image, left, top, width, height, 0, 0, canvas.width, canvas.height);
+  return strokeColor(ctx.getImageData(0, 0, canvas.width, canvas.height), { x: 0, y: 0, width: 100, height: 100 });
+}
 
 export default function VectorDialog({ projectId, image, close, saved, visionModels, defaultVisionId }: {
   visionModels: { id: string; name: string }[]; defaultVisionId: string;
@@ -17,6 +34,7 @@ export default function VectorDialog({ projectId, image, close, saved, visionMod
   const { t } = useLanguage();
   const confirm = useConfirm();
   const dialog = useRef<HTMLDialogElement>(null);
+  const stageImage = useRef<HTMLImageElement>(null);
   const [options, setOptions] = useState(defaults);
   const [stage, setStage] = useState<'preview' | 'full' | 'idle'>(image.sourceType === 'vector' ? 'idle' : 'preview');
   const [result, setResult] = useState<VectorResult>();
@@ -137,7 +155,8 @@ export default function VectorDialog({ projectId, image, close, saved, visionMod
 
   function draw(rect: VectorLine['rect']) {
     if (drawing === 'add') {
-      change({ lines: [...lines, { text: t('svg.newText'), rect, color: '#111111', bold: false }] });
+      const color = drawnColor(stageImage.current, rect) ?? '#111111';
+      change({ lines: [...lines, { text: t('svg.newText'), rect, color, bold: false }] });
       selectLine(lines.length);
     } else {
       updateLine({ rect });
@@ -189,7 +208,7 @@ export default function VectorDialog({ projectId, image, close, saved, visionMod
           <button aria-pressed={!showSource} disabled={!result || !!reading} onClick={() => { setDrawing(undefined); setOriginal(false); }}>{t(result?.svg ? 'svg.final' : 'svg.preview')}</button>
         </div>
         <div className="vector-stage">
-          <img src={showSource ? image.url : 'data:image/png;base64,' + result.preview} alt={t(showSource ? 'svg.original' : 'svg.preview')} />
+          <img ref={stageImage} src={showSource ? image.url : 'data:image/png;base64,' + result.preview} alt={t(showSource ? 'svg.original' : 'svg.preview')} />
           {editing && showSource && !locked && <VectorTextOverlay image={image} lines={lines} selected={selected}
             drawing={!!drawing} choose={selectLine} finish={draw} />}
           {(reading || drawing || stage !== 'idle') && <span role="status">{t(reading ? 'svg.reading' : drawing ? 'svg.drawHint' : stage === 'preview' ? 'svg.previewing' : 'svg.working')}</span>}

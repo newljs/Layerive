@@ -64,6 +64,13 @@ async function render(svg, width, height, style, paths, preview) {
 
 function traceCurves(data, width, height, style, detail, smooth) {
   const ink = style === 'ink';
+  // Removing the only lettering can leave a fully transparent canvas.
+  // VTracer traps on empty colour input, but the text alone is a valid SVG.
+  if (!ink) {
+    let alpha = 3;
+    while (alpha < data.length && !data[alpha]) alpha += 4;
+    if (alpha >= data.length) return [];
+  }
   const raw = tracer.convertPixels(data, width, height, {
     clustering: ink ? 'bw' : 'color-cluster',
     ...(ink ? { binaryThreshold: 155 } : {

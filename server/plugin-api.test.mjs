@@ -230,9 +230,14 @@ test('generic plugin API matches legacy operations and preserves plugin provenan
       assert.equal(ai.segments[0].text, 'AI');
       const aiSvg = await recognize({ ...vision, purpose: 'svg' });
       assert.equal(aiSvg.cached, true);
-      assert.deepEqual(aiSvg.segments, visionOverride.segments);
+      // The SVG projection uses the ink in the image even when the model
+      // supplied a different colour. The editor snapshot remains intact.
+      assert.deepEqual(aiSvg.segments, [{ ...visionOverride.segments[0], color: '#123456' }]);
+      assert.deepEqual((await recognize(vision)).segments, ai.segments);
       const reverse = { ...vision, imageId: svgFirst.imageId };
-      assert.equal((await recognize({ ...reverse, purpose: 'svg' })).cached, false);
+      const freshSvg = await recognize({ ...reverse, purpose: 'svg' });
+      assert.equal(freshSvg.cached, false);
+      assert.deepEqual(freshSvg.segments, aiSvg.segments);
       const editor = await recognize(reverse);
       assert.equal(editor.cached, true);
       assert.equal(editor.segments[0].originalText, 'AI');
