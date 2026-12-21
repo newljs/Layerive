@@ -2759,6 +2759,7 @@ async function serveApp(res, pathname) {
     '.js': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.png': 'image/png',
+    '.webp': 'image/webp',
     '.svg': 'image/svg+xml',
     '.webmanifest': 'application/manifest+json',
   }[extension] || 'application/octet-stream';
@@ -2829,7 +2830,7 @@ async function testModelConnection(model) {
 }
 
 const workflowRoute = createWorkflows({
-  json, trackTask, restoring: () => restoreInProgress,
+  json, trackTask, projectOrThrow, restoring: () => restoreInProgress,
   visionModelOrThrow, imageOptions, callVision, parseVisionJson, providerInputBytes,
   preparePluginGeneration, finishPluginOutput, normalizeGenerationParams, prepareEditCanvas,
   isSenseNovaImageModel, callImageWithRetry, verifiedImageOutput,

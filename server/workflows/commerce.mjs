@@ -6,7 +6,9 @@ import { posterThemes } from './catalog.mjs';
 async function caption(copy, color, headline, y) {
   const escaped = copy.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const text = '<span foreground="' + color + '">' + escaped + '</span>';
-  const { data, info } = await sharp({ text: { text, font: headline ? 'sans bold 124' : 'sans 54', rgba: true } })
+  const { data, info } = await sharp({
+    text: { text, font: headline ? 'sans bold 124' : 'sans 54', rgba: true },
+  })
     .resize(1060, headline ? 128 : 58, { fit: 'inside', withoutEnlargement: true })
     .png()
     .toBuffer({ resolveWithObject: true });
@@ -25,7 +27,10 @@ export async function poster(image, { value, headline, subtitle }) {
     <rect x="44" y="444" width="1112" height="1112" rx="36" fill="#fff"/>
   </svg>`);
   const photo = await image.resize(1056, 1056, { fit: 'contain', background: '#ffffff' }).png().toBuffer();
-  const layers = [{ input: photo, top: 472, left: 72 }, await caption(headline, ink, true, subtitle ? 205 : 255)];
+  const layers = [
+    { input: photo, top: 472, left: 72 },
+    await caption(headline, ink, true, subtitle ? 205 : 255),
+  ];
   if (subtitle) layers.push(await caption(subtitle, ink, false, 347));
   return sharp(frame).composite(layers).png().toBuffer();
 }
@@ -37,6 +42,8 @@ export function productPrompt({ value, instruction }) {
       : '制作电商生活场景图。根据商品用途搭建可信的使用环境，搭配少量符合比例的道具与自然光，背景适当虚化，商品是唯一视觉主角。';
   return [
     style,
+    value === 'outdoor' && '户外自然场景，林间柔和日光，石材台面，远处绿植虚化。',
+    value === 'holiday' && '节日礼赠场景，红金丝带与暖色散景，少量礼盒点缀。',
     instruction,
     '只输出一张正方形商品实拍图。完整呈现原商品，严格保持数量、外形、比例、配色、材质、纹理、包装、品牌标志和原有文字。不要裁切或遮挡商品，不添加促销文案、价格、水印、边框或拼图。',
   ]

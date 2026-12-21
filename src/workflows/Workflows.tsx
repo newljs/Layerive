@@ -1,18 +1,34 @@
 import type { LeaveGuard } from '../navigation/MainNavigation';
-import { useCallback, useImperativeHandle, useEffect, useRef, useState } from 'react';
-import { templates, type Shop } from '../../server/workflows/catalog.mjs';
+import { useCallback, useMemo, useImperativeHandle, useEffect, useRef, useState } from 'react';
+import { storageGet, storageSet } from '../localPreferences';
+import type { Rows } from './Variables';
+import { templates, type Shop, allSteps, pathFor } from '../../server/workflows/catalog.mjs';
 import { Icon } from '../Icon';
 import { useConfirm } from '../ConfirmDialog';
 import { LanguageToggle, useLanguage } from '../i18n';
 import { useTheme } from '../theme';
 import type { ModelConfig } from '../types';
 import { WorkflowSymbol } from './WorkflowSymbol';
+import { WorkflowPreview, exampleFor, runImages } from './WorkflowPreview';
 import { Editor, Sequence } from './Editor';
-import { Upload, Results, Status } from './Runner';
+import { Upload } from './Runner';
+import { Results, Status } from './Results';
 import { workflowApi as api } from '../api';
 import type { Workflow as Flow, WorkflowRun as Run, WorkflowSummary as Summary } from '../types';
 import { emptyFlow, makeStep, usesModel } from './catalog';
 import './workflows.css';
+import './stage.css';
+import './production.css';
+const starKey = 'layerive-workflow-stars';
+function readStars(): string[] {
+  try {
+    const list = JSON.parse(storageGet(starKey) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+const pending = (r?: Summary) => r?.status === 'running' || r?.status === 'queued';
 
 type Props = {
   leaveGuard: React.Ref<LeaveGuard>;
@@ -20,6 +36,8 @@ type Props = {
   onHome: () => void;
   notify: (message: string, kind?: 'success' | 'error') => void;
 };
+// Run snapshots have no saved workflow ID. Only reuse results for matching definitions.
+const signature = (f: Flow) => JSON.stringify([f.name, f.steps, f.format, f.branches]);
 type Page = 'library' | 'history' | 'editor' | 'upload' | 'detail';
 
 export default function Workflows({ leaveGuard, models, onHome, notify }: Props) {
@@ -30,8 +48,11 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   const [flows, setFlows] = useState<Flow[]>([]);
   const [history, setHistory] = useState<Summary[]>([]);
   const [query, search] = useState('');
-  const [category, setCategory] = useState<'all' | 'mine' | 'shop' | 'builtin'>('all');
+  const [category, setCategory] = useState<'all' | 'mine' | 'shop' | 'builtin' | 'favorites'>('all');
+  const [stars, star] = useState(readStars);
+  const [rows, setRows] = useState<Rows>(new Map());
   const [localOnly, setLocalOnly] = useState(false);
+  const [recordStatus, filterStatus] = useState('all');
   const [recordQuery, searchRecords] = useState('');
   const returnScroll = useRef(0);
   const [draft, setDraft] = useState<Flow>();
@@ -40,6 +61,9 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   const [reference, setReference] = useState<File>();
   const [customized, setCustomized] = useState(false);
   const [result, setResult] = useState<Run>();
+  const [attempts, setAttempts] = useState<string[]>([]);
+  const editingRun = useRef<string>('');
+  const [selected, setSelected] = useState(0);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [dirty, mark] = useState(false);
@@ -71,7 +95,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
         const { runs } = await api.history();
         if (stopped) return;
         setHistory(runs);
-        if (runs.some((r) => r.status === 'running')) timer = window.setTimeout(refresh, 2500);
+        if (runs.some(pending)) timer = window.setTimeout(refresh, 2500);
       } catch (err) {
         if (!stopped) error(err);
       }
@@ -89,7 +113,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
     };
   }, [index, busy, error]);
   useEffect(() => {
-    if (page !== 'detail' || busy || result?.status !== 'running') return;
+    if ((page !== 'detail' && page !== 'upload') || busy || !result || !pending(result)) return;
     let stopped = false;
     let timer: number;
     const check = () => {
@@ -118,7 +142,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   const canLeave = async (exit: boolean) => {
     if (lock.current) return false;
     const discard = customized || (dirty && (exit || page === 'editor'));
-    if (!files.length && !reference && !discard) return true;
+    if ((result || attempts.length || (!files.length && !reference)) && !discard) return true;
     return confirm({
       title: t('wf.exit'),
       message: t(discard ? 'wf.unsaved' : 'wf.clearFiles'),
@@ -130,8 +154,11 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
 
   const leave = async () => {
     if (!(await canLeave(false))) return;
+    setRows(new Map());
     setFiles([]);
     setReference(undefined);
+    setResult(undefined);
+    setAttempts([]);
     setCustomized(false);
     if (draft && page !== 'editor') setPage('editor');
     else {
@@ -152,18 +179,62 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
       returnScroll.current = window.scrollY;
       setOrigin(page);
     }
+    setRows(new Map());
     setFiles([]);
     setReference(undefined);
     setCustomized(false);
     setFlow(input);
+    setSelected(0);
+    setResult(undefined);
+    setAttempts([]);
     setPage('upload');
   };
+  const reuse = (run: Run, restart?: { index: number; step: number; single?: boolean }) =>
+    execute(async () => {
+      const item = restart && run.items[restart.index];
+      let next = { ...run.flow, auto: false };
+      if (restart && item) {
+        const path = pathFor(next, item.branch);
+        const start = restart.step;
+        const steps = path.steps.slice(
+          start,
+          restart.single ? start + (path.steps[start].type === 'ocr' ? 2 : 1) : undefined,
+        );
+        next = {
+          ...next,
+          steps,
+          branches: undefined,
+          format: steps.at(-1)?.type === 'vector' ? path.format : restart.single ? 'png' : path.format,
+        };
+      }
+      const batch: File[] = [];
+      const data: Rows = new Map();
+      for (const [index, row] of run.items.entries()) {
+        if (restart ? index !== restart.index : !!row.branch) continue;
+        const file = api.original({ id: run.id, index, step: restart?.step || 0 }, row.name);
+        batch.push(file);
+        data.set(file, row.values || {});
+      }
+      const ref =
+        run.referenceName && next.steps.some((s) => s.type === 'outfit')
+          ? api.original({ id: run.id, index: 'reference', step: 0 }, run.referenceName)
+          : undefined;
+      upload(next);
+      setFiles(batch);
+      setRows(data);
+      setReference(ref);
+    });
   const show = (run: Run) => {
-    setFiles([]);
-    setReference(undefined);
     setCustomized(false);
     setResult(run);
-    setPage('detail');
+    if (page === 'upload') {
+      if (!result) {
+        setSelected((current) => (run.trial ? 0 : current * (1 + (run.flow.branches?.length || 0))));
+        setAttempts((ids) => [...ids, run.id]);
+      }
+    } else {
+      setPage('detail');
+    }
   };
   const remove = async (id: string, name?: string) => {
     const isRun = name === undefined;
@@ -181,43 +252,91 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
       else setFlows((old) => old.filter((f) => f.id !== id));
     }
   };
-  type Card = Flow & { shop?: Shop };
-  const builtin = templates.map(({ steps, format, values, shop }, i) => ({
+  type Card = Flow & { shop?: Shop; template?: number; extra?: string };
+  const builtin = templates.map(({ steps, format, values, shop, extra }, i) => ({
+    template: i,
+    extra,
     ...emptyFlow,
     shop,
     name: shop ? t(`wf.shop.${shop}`) : tf('wf.template.' + i, ''),
     format,
+    branches:
+      extra === 'sizes'
+        ? ['1080x1440', '1080x1920', '1920x1080'].map((s) => ({
+            name: s,
+            from: 0,
+            steps: [makeStep('fit', s)],
+            format: 'jpeg',
+          }))
+        : extra === 'scenes'
+          ? ['scene', 'outdoor'].map((s) => ({
+              name: tf('wf.value.product.' + s, s),
+              from: 0,
+              steps: [makeStep('product', s)],
+              format: 'jpeg',
+            }))
+          : extra === 'pack'
+            ? [
+                { name: t('wf.shop.scene'), from: 1, steps: [makeStep('product', 'scene')], format: 'jpeg' },
+                {
+                  name: t('wf.shop.poster'),
+                  from: 1,
+                  steps: [{ ...makeStep('poster'), headline: t('wf.posterDefault') }],
+                  format: 'jpeg',
+                },
+              ]
+            : undefined,
     steps: steps.map((type, n) => ({
       ...makeStep(type, type === 'prompt' ? t('wf.style') : values?.[n]),
-      ...(type === 'poster' && { headline: t('wf.posterDefault') }),
+      ...(type === 'poster' &&
+        (extra === 'prices'
+          ? { headline: '{{' + t('wf.productVar') + '}}', subtitle: '{{' + t('wf.priceVar') + '}}' }
+          : { headline: t('wf.posterDefault') })),
     })),
   }));
+  const describe = (f: Card) => {
+    if (f.extra) return tf('wf.desc.' + f.extra, '');
+    const example = exampleFor(f.steps);
+    return !f.id && example ? t(`wf.desc.${example}`) : '';
+  };
+  const latest = useMemo(() => {
+    const runs = new Map<string, Summary>();
+    for (const run of history) {
+      if (!run.preview) continue;
+      const key = signature(run.flow);
+      if (!runs.has(key)) runs.set(key, run);
+    }
+    return runs;
+  }, [history]);
+  const keyFor = (f: Card) => f.id || 'template-' + f.template;
+  const isStar = (f: Card) => stars.includes(keyFor(f));
   const matches = (f: Card) =>
-    (!localOnly || !f.steps.some((s) => usesModel(s.type))) &&
-    [
-      f.name,
-      f.format,
-      f.shop && t('wf.shop'),
-      f.shop && t(`wf.desc.${f.shop}`),
-      ...f.steps.map((s) => t(`wf.node.${s.type}`)),
-    ]
+    (category !== 'favorites' || isStar(f)) &&
+    (!localOnly || !allSteps(f).some((s) => usesModel(s.type))) &&
+    [f.name, f.format, f.shop && t('wf.shop'), describe(f), ...allSteps(f).map((s) => t(`wf.node.${s.type}`))]
       .join(' ')
       .toLowerCase()
       .includes(query.trim().toLowerCase());
+  const commerce = (f: Card) => !!f.shop || ['pack', 'scenes', 'prices'].includes(f.extra || '');
   const groups = [
     { id: 'mine', items: flows as Card[] },
-    { id: 'shop', items: builtin.filter((f) => f.shop) },
-    { id: 'builtin', items: builtin.filter((f) => !f.shop) },
+    { id: 'shop', items: builtin.filter(commerce) },
+    { id: 'builtin', items: builtin.filter((f) => !commerce(f)) },
   ] as const;
   const visible = groups
-    .filter(({ id }) => category === 'all' || id === category)
-    .map(({ id, items }) => ({ id, items: items.filter(matches) }))
+    .filter(({ id }) => category === 'all' || category === 'favorites' || id === category)
+    .map(({ id, items }) => ({
+      id,
+      items: items.filter(matches).sort((a, b) => Number(isStar(b)) - Number(isStar(a))),
+    }))
     .filter(({ items }) => items.length > 0);
-  const recordsVisible = history.filter((run) =>
-    [run.flow.name, run.flow.format, tf('wf.' + (run.status === 'trial' ? 'sample' : run.status), run.status)]
-      .join(' ')
-      .toLowerCase()
-      .includes(recordQuery.trim().toLowerCase()),
+  const recordsVisible = history.filter(
+    (run) =>
+      (recordStatus === 'all' || recordStatus === run.status) &&
+      [run.flow.name, run.flow.format, tf('wf.' + (run.status === 'trial' ? 'sample' : run.status), run.status)]
+        .join(' ')
+        .toLowerCase()
+        .includes(recordQuery.trim().toLowerCase()),
   );
   const resetFilters = () => {
     setCategory('all');
@@ -230,34 +349,76 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
         {t(`wf.${section}`)} <small>{list.length}</small>
       </h2>
       <div className="wf-grid">
-        {list.map(({ shop, ...item }) => {
-          const ai = item.steps.some((s) => usesModel(s.type));
+        {list.map((card) => {
+          const { shop, template, extra, ...item } = card;
+          const ai = allSteps(item).some((s) => usesModel(s.type));
+          const run = item.id ? latest.get(signature(item)) : undefined;
           return (
             <article className="wf-panel wf-card" key={item.id || item.name}>
+              <WorkflowPreview
+                steps={item.steps}
+                run={run}
+                outputs={
+                  item.branches && [
+                    extra === 'sizes'
+                      ? '1:1'
+                      : extra === 'pack'
+                        ? t('wf.shop.white')
+                        : extra === 'scenes'
+                          ? t('wf.value.product.studio')
+                          : t('wf.main'),
+                    ...item.branches.map((b) =>
+                      extra === 'sizes'
+                        ? (
+                            { '1080x1440': '3:4', '1080x1920': '9:16', '1920x1080': '16:9' } as Record<
+                              string,
+                              string
+                            >
+                          )[b.name]
+                        : b.name,
+                    ),
+                  ]
+                }
+              />
               <div className="wf-card-heading">
-                <WorkflowSymbol shop={shop} type={item.steps[0].type} />
-                <div>
-                  <h2>
-                    <button className="wf-card-link" onClick={() => upload(item)}>
-                      {item.name}
-                    </button>
-                  </h2>
-                  <div className="wf-meta">
-                    <span className={ai ? 'ai' : 'local'}>
-                      <Icon name={ai ? 'sparkle' : 'check'} size={14} />
-                      {t(ai ? 'wf.ai' : 'wf.local')}
-                    </span>
-                    <span>{t('wf.stepsCount', { count: item.steps.length })}</span>
-                    {item.auto && <span>{t('wf.automatic')}</span>}
-                  </div>
-                </div>
+                <h3>
+                  <button className="wf-card-link" disabled={busy} onClick={() => upload(item)}>
+                    {item.name}
+                  </button>
+                </h3>
+                <span className={ai ? 'ai' : 'local'}>
+                  <Icon name={ai ? 'sparkle' : 'check'} size={14} />
+                  {t(ai ? 'wf.ai' : 'wf.local')}
+                </span>
               </div>
-              {shop && <p>{t(`wf.desc.${shop}`)}</p>}
-              <Sequence flow={item} />
+              {item.id ? <Sequence flow={item} /> : <p>{describe(card)}</p>}
               <div className="wf-row wf-actions">
-                <button onClick={() => edit(item)}>
-                  <Icon name="edit" size={15} />
-                  {t('wf.edit')}
+                <small>
+                  {item.branches
+                    ? t('wf.outputs', { n: item.branches.length + 1 })
+                    : t('wf.stepsCount', { count: item.steps.length })}{' '}
+                  · {item.format.toUpperCase()}
+                </small>
+                <button
+                  className="wf-star"
+                  aria-pressed={isStar(card)}
+                  title={t(isStar(card) ? 'wf.unstar' : 'wf.star')}
+                  onClick={() => {
+                    const key = keyFor(card);
+                    const next = isStar(card) ? stars.filter((s) => s !== key) : [key, ...stars];
+                    star(next);
+                    storageSet(starKey, JSON.stringify(next));
+                  }}
+                >
+                  <Icon name={isStar(card) ? 'starFilled' : 'star'} size={17} />
+                </button>
+                {item.auto && <small>{t('wf.automatic')}</small>}
+                <button
+                  title={t('wf.edit')}
+                  aria-label={t('wf.edit') + ' ' + item.name}
+                  onClick={() => edit(item)}
+                >
+                  <Icon name="edit" size={16} />
                 </button>
                 {item.id && (
                   <>
@@ -286,37 +447,66 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   );
   const records = (rows: Summary[]) => (
     <div className="wf-records">
-      {rows.map((r) => (
-        <div className="wf-panel wf-row" key={r.id}>
-          <WorkflowSymbol type={r.flow.steps[0].type} />
-          <div className="wf-flex">
-            <strong>{r.flow.name}</strong>
-            <p>
-              {new Date(r.updatedAt).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US')} ·{' '}
-              {r.flow.format.toUpperCase()}
-            </p>
+      {rows
+        .slice()
+        .sort((a, b) => {
+          const order = (r: Summary) => (r.status === 'running' ? 0 : (r.position ?? Infinity));
+          return order(a) - order(b);
+        })
+        .map((r) => (
+          <div className="wf-panel wf-row" key={r.id}>
+            {r.preview ? (
+              <img className="wf-record-cover" loading="lazy" src={runImages(r)?.after} alt="" />
+            ) : (
+              <WorkflowSymbol
+                shop={builtin.find((f) => f.name === r.flow.name)?.shop}
+                type={r.flow.steps[0].type}
+              />
+            )}
+            <div className="wf-flex">
+              <strong>{r.flow.name}</strong>
+              <p>
+                {new Date(r.updatedAt).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US')} ·{' '}
+                {r.flow.format.toUpperCase()}
+              </p>
+            </div>
+            <Status status={r.status} />
+            {r.position && (
+              <>
+                <small>#{r.position}</small>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    execute(async () => {
+                      await api.act(r.id, 'cancel');
+                    })
+                  }
+                >
+                  {t('wf.cancel')}
+                </button>
+              </>
+            )}
+            <span>
+              {r.completed} / {r.count}
+            </span>
+            <button
+              disabled={busy}
+              onClick={() =>
+                execute(async () => {
+                  returnScroll.current = window.scrollY;
+                  setOrigin(page);
+                  setSelected(0);
+                  show(await api.get(r.id));
+                })
+              }
+            >
+              {t('wf.detail')} →
+            </button>
+            <button title={t('wf.delete')} disabled={busy || pending(r)} onClick={() => remove(r.id)}>
+              <Icon name="trash" />
+            </button>
           </div>
-          <Status status={r.status} />
-          <span>
-            {r.completed} / {r.count}
-          </span>
-          <button
-            disabled={busy}
-            onClick={() =>
-              execute(async () => {
-                returnScroll.current = window.scrollY;
-                setOrigin(page);
-                show(await api.get(r.id));
-              })
-            }
-          >
-            {t('wf.detail')} →
-          </button>
-          <button title={t('wf.delete')} disabled={busy || r.status === 'running'} onClick={() => remove(r.id)}>
-            <Icon name="trash" />
-          </button>
-        </div>
-      ))}
+        ))}
     </div>
   );
   return (
@@ -325,10 +515,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
         <div className="wf-row">
           {index ? (
             <>
-              <button className="wf-home" disabled={busy} onClick={onHome}>
-                <Icon name="home" />
-                {t('wf.home')}
-              </button>
+              <h1>{t('wf.title')}</h1>
               <div className="wf-tabs wf-flex">
                 {(['library', 'history'] as const).map((tab) => (
                   <button
@@ -342,9 +529,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                   >
                     <Icon name={tab === 'library' ? 'grid' : 'logs'} size={17} />
                     {t(`wf.${tab}`)}
-                    {tab === 'history' && history.some((run) => run.status === 'running') && (
-                      <i aria-label={t('wf.running')} />
-                    )}
+                    {tab === 'history' && history.some(pending) && <i aria-label={t('wf.running')} />}
                   </button>
                 ))}
               </div>
@@ -356,9 +541,15 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                 {t('wf.exit')}
               </button>
               <strong className="wf-flex">
-                {t(page === 'editor' ? 'wf.editFlow' : page === 'upload' ? 'wf.prepare' : 'wf.detail')}
+                {t(page === 'editor' ? 'wf.editFlow' : page === 'upload' ? 'wf.studio' : 'wf.detail')}
               </strong>
             </>
+          )}
+          {index && (
+            <button className="wf-home" disabled={busy} onClick={onHome}>
+              <Icon name="home" />
+              {t('wf.home')}
+            </button>
           )}
           <button title={t('common.toggleTheme')} onClick={toggleTheme}>
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
@@ -369,30 +560,50 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
       <div className="wf-main">
         {index && (
           <>
-            <div className="wf-row wf-head">
-              <div className="wf-flex">
-                <h1>{t(page === 'library' ? 'wf.title' : 'wf.history')}</h1>
-                <p>{t(page === 'library' ? 'wf.intro' : 'wf.onlyRuns')}</p>
-              </div>
-              {page === 'library' && (
-                <button className="button primary" disabled={busy} onClick={() => edit(emptyFlow)}>
-                  <Icon name="plus" />
-                  {t('wf.new')}
-                </button>
-              )}
-            </div>
             <div className="wf-row wf-filters">
+              {page === 'history' && (
+                <>
+                  <select
+                    aria-label={t('wf.history')}
+                    value={recordStatus}
+                    onChange={(e) => filterStatus(e.target.value)}
+                  >
+                    {[
+                      'all',
+                      'running',
+                      'queued',
+                      'trial',
+                      'draft',
+                      'paused',
+                      'interrupted',
+                      'partial',
+                      'canceled',
+                      'completed',
+                    ].map((s) => (
+                      <option key={s} value={s}>
+                        {tf('wf.' + (s === 'trial' ? 'sample' : s), s)} ·{' '}
+                        {s === 'all' ? history.length : history.filter((r) => r.status === s).length}
+                      </option>
+                    ))}
+                  </select>
+                  <p>{t('wf.onlyRuns')}</p>
+                </>
+              )}
               {page === 'library' && (
                 <>
                   <div className="wf-switch">
-                    {(['all', 'shop', 'builtin', 'mine'] as const).map((id) => (
+                    {(['all', 'shop', 'builtin', 'mine', 'favorites'] as const).map((id) => (
                       <button key={id} aria-pressed={category === id} onClick={() => setCategory(id)}>
                         {t(`wf.${id}`)}
                       </button>
                     ))}
                   </div>
                   <label className="wf-local">
-                    <input type="checkbox" checked={localOnly} onChange={(e) => setLocalOnly(e.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={localOnly}
+                      onChange={(e) => setLocalOnly(e.target.checked)}
+                    />
                     {t('wf.localOnly')}
                   </label>
                 </>
@@ -404,9 +615,17 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                   placeholder={t(page === 'library' ? 'wf.search' : 'wf.recordSearch')}
                   aria-label={t(page === 'library' ? 'wf.search' : 'wf.recordSearch')}
                   value={page === 'library' ? query : recordQuery}
-                  onChange={(e) => (page === 'library' ? search(e.target.value) : searchRecords(e.target.value))}
+                  onChange={(e) =>
+                    page === 'library' ? search(e.target.value) : searchRecords(e.target.value)
+                  }
                 />
               </label>
+              {page === 'library' && (
+                <button className="button primary" disabled={busy} onClick={() => edit(emptyFlow)}>
+                  <Icon name="plus" />
+                  {t('wf.new')}
+                </button>
+              )}
             </div>
             {page === 'library' ? (
               <>
@@ -431,7 +650,16 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
               <div className="wf-empty">
                 <Icon name="logs" />
                 <p>{t(history.length ? 'wf.noMatch' : 'wf.empty')}</p>
-                {recordQuery && <button onClick={() => searchRecords('')}>{t('wf.reset')}</button>}
+                {(recordQuery || recordStatus !== 'all') && (
+                  <button
+                    onClick={() => {
+                      searchRecords('');
+                      filterStatus('all');
+                    }}
+                  >
+                    {t('wf.reset')}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -456,22 +684,75 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                 notify(t('wf.saved'));
               })
             }
-            run={() => upload({ ...draft, auto: false })}
+            run={(test) => upload({ ...test, auto: false })}
           />
         )}
-        {page === 'upload' && (
+        {page === 'upload' && !result && (
           <Upload
-            {...{ flow, models, files, setFiles, reference, setReference, busy, execute, show, error }}
+            {...{ flow, models, files, reference, busy, execute, show, error, rows }}
+            queued={history.some(pending)}
+            changeRows={(next) => {
+              setRows(next);
+              setCustomized(true);
+            }}
+            selected={selected}
+            select={setSelected}
+            backToResults={
+              attempts.length
+                ? async () => {
+                    if (customized && !(await canLeave(false))) return;
+                    execute(async () => {
+                      const restored = await api.get(editingRun.current);
+                      setResult(restored);
+                      setSelected(selected * (1 + (restored.flow.branches?.length || 0)));
+                      setCustomized(false);
+                    });
+                  }
+                : undefined
+            }
+            setFiles={(next) => {
+              setRows((old) => new Map(next.map((f) => [f, old.get(f) || {}])));
+              setFiles(next);
+              setAttempts([]);
+            }}
+            setReference={(next) => {
+              setReference(next);
+              setAttempts([]);
+            }}
             change={(next) => {
               setFlow(next);
               setCustomized(true);
             }}
           />
         )}
-        {page === 'detail' && result && (
+        {result && (
           <Results
             run={result}
+            reuse={(restart) => reuse(result, restart)}
+            notify={notify}
             busy={busy}
+            selected={selected}
+            select={setSelected}
+            attempts={attempts}
+            switchAttempt={(id) => execute(async () => show(await api.get(id)))}
+            adjust={
+              page === 'upload'
+                ? () => {
+                    editingRun.current = result.id;
+                    setSelected(Math.floor(selected / (1 + (result.flow.branches?.length || 0))));
+                    setRows(
+                      new Map(
+                        files.map((f, i) => [
+                          f,
+                          result.items[i * (1 + (result.flow.branches?.length || 0))]?.values || {},
+                        ]),
+                      ),
+                    );
+                    setFlow(result.flow);
+                    setResult(undefined);
+                  }
+                : undefined
+            }
             again={() => upload(result.flow)}
             act={(action, i) => execute(async () => show(await api.act(result.id, action, i)))}
           />

@@ -1,7 +1,9 @@
 import type { Kind as WorkflowKind } from '../server/workflows/catalog.mjs';
 
 export type WorkflowStep = { type: WorkflowKind; value: string; headline?: string; subtitle?: string; instruction?: string };
+export type WorkflowBranch = { name: string; from: number; steps: WorkflowStep[]; format: string };
 export type Workflow = {
+  branches?: WorkflowBranch[];
   id?: string;
   name: string;
   steps: WorkflowStep[];
@@ -13,7 +15,9 @@ export type Workflow = {
 export type WorkflowSummary = {
   id: string;
   flow: Workflow;
-  status: 'draft' | 'running' | 'paused' | 'trial' | 'interrupted' | 'canceled' | 'partial' | 'completed';
+  preview?: { index: number; step: number; ext: 'png' | 'jpeg' | 'webp' };
+  position?: number;
+  status: 'queued' | 'draft' | 'running' | 'paused' | 'trial' | 'interrupted' | 'canceled' | 'partial' | 'completed';
   updatedAt: string;
   trial: boolean;
   pausing: boolean;
@@ -22,7 +26,7 @@ export type WorkflowSummary = {
 };
 export type WorkflowRun = WorkflowSummary & {
   referenceName?: string;
-  items: { name: string; status: 'waiting' | 'running' | 'failed' | 'done'; error?: string; files: string[][] }[];
+  items: { branch?: number; values?: Record<string,string>; name: string; status: 'waiting' | 'running' | 'failed' | 'done'; error?: string; files: string[][] }[];
 };
 
 export type ExtractionMode = 'selection' | 'clothing' | 'accessory' | 'pattern' | 'background';

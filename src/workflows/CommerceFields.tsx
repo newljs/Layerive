@@ -1,6 +1,7 @@
 import { useLanguage } from '../i18n';
 import type { WorkflowStep } from '../types';
-import { nodes, posterThemes } from '../../server/workflows/catalog.mjs';
+import { Choices } from './Choices';
+import { posterThemes } from '../../server/workflows/catalog.mjs';
 
 type Props = {
   step: WorkflowStep;
@@ -9,27 +10,14 @@ type Props = {
 };
 
 export function CommerceFields({ step, onChange, lockMode }: Props) {
-  const { t, tf } = useLanguage();
+  const { t } = useLanguage();
   const { type, value } = step;
   if (type !== 'poster' && type !== 'outfit' && type !== 'product') return null;
   const update = (patch: Partial<WorkflowStep>) => onChange({ ...step, ...patch });
   const colors = posterThemes[value];
   return (
     <div className="wf-commerce">
-      <label>
-        {t(`wf.node.${type}`)}
-        <select
-          disabled={lockMode && type === 'outfit'}
-          value={value}
-          onChange={(e) => update({ value: e.target.value })}
-        >
-          {Object.keys(nodes[type].choices).map((key) => (
-            <option value={key} key={key}>
-              {tf('wf.value.' + type + '.' + key, key)}
-            </option>
-          ))}
-        </select>
-      </label>
+      <Choices step={step} change={(value) => update({ value })} locked={lockMode && type === 'outfit'} />
       {type === 'poster' && (
         <>
           <label>
@@ -43,7 +31,11 @@ export function CommerceFields({ step, onChange, lockMode }: Props) {
           </label>
           <label>
             {t('wf.subtitle')}
-            <input maxLength={48} value={step.subtitle ?? ''} onChange={(e) => update({ subtitle: e.target.value })} />
+            <input
+              maxLength={48}
+              value={step.subtitle ?? ''}
+              onChange={(e) => update({ subtitle: e.target.value })}
+            />
           </label>
           <div className="wf-copy" style={{ background: colors.base, color: colors.ink }} aria-hidden="true">
             <span style={{ color: colors.accent }}>— ✦ —</span>

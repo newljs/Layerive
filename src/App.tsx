@@ -91,7 +91,7 @@ export default function App() {
     navigating.current = true;
     try {
       if (leaveGuard.current && !(await leaveGuard.current())) return;
-      if (view.name === 'workspace') void refreshProjects();
+      if (view.name === 'workspace' || view.name === 'workflows') void refreshProjects();
       if (to === 'models') setView({ name: 'models', backTo: view.name === 'workspace' ? view.projectId : undefined });
       else setView(to === 'home' ? { name: 'home' } : { name: 'workflows' });
     } finally {

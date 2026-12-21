@@ -11,7 +11,12 @@ import { createZip, readZip } from './zip.mjs';
 import { templates, nodes, problem } from './workflows/catalog.mjs';
 
 const step = (type, value = '') => ({ type, value });
-const local = { name: '旋转缩放', auto: true, steps: [step('rotate', '90'), step('resize', '1024')], format: 'webp' };
+const local = {
+  name: '旋转缩放',
+  auto: true,
+  steps: [step('rotate', '90'), step('resize', '1024')],
+  format: 'webp',
+};
 test('workflow catalog validates combinations and every shipped template', () => {
   for (const spec of templates) {
     const steps = spec.steps.map((type, i) =>
@@ -70,7 +75,9 @@ test(
           return res.end('{"error":{"message":"private test error"}}');
         }
         await block;
-        return res.end(JSON.stringify({ data: [{ b64_json: (transparent ? square : png).toString('base64') }] }));
+        return res.end(
+          JSON.stringify({ data: [{ b64_json: (transparent ? square : png).toString('base64') }] }),
+        );
       }
       lastVision = body.toString();
       const content = JSON.stringify({
@@ -110,7 +117,8 @@ test(
           logs += chunk;
         });
       const deadline = Date.now() + 15000;
-      while (!/127\.0\.0\.1:\d+/.test(logs) && Date.now() < deadline && child.exitCode === null) await sleep(30);
+      while (!/127\.0\.0\.1:\d+/.test(logs) && Date.now() < deadline && child.exitCode === null)
+        await sleep(30);
       base = logs.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
       assert.ok(base, logs);
       base += '/api';
@@ -158,15 +166,59 @@ test(
       return run;
     }
     await send('/workflows', { ...local, steps: [] }, 400);
+    // Previews use the same orientation, step order and output encoder, without creating a run.
+    const preview = async (flow, file = input) => {
+      const res = await fetch(base + '/workflows/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ flow, data: file.data }),
+      });
+      assert.equal(res.status, 200, res.ok ? '' : await res.text());
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      return Buffer.from(await res.arrayBuffer());
+    };
+    const rectangle = await sharp(png).resize(60, 90).png().toBuffer();
+    const rotated = await sharp(await preview(local, { data: rectangle.toString('base64') })).metadata();
+    assert.deepEqual([rotated.width, rotated.height, rotated.format], [90, 60, 'webp']);
+    const posterFlow = {
+      ...local,
+      steps: [{ ...step('poster', 'night'), headline: '夏季新品 <A&B>', subtitle: '新品上市' }],
+      format: 'jpeg',
+    };
+    const salePreview = await preview(posterFlow);
+    const vectorPreview = await preview({ ...local, steps: [step('vector', 'poster')], format: 'svg' });
+    assert.equal((await sharp(vectorPreview).metadata()).format, 'png');
+    const background = await preview(
+      { ...local, steps: [step('background', 'white'), step('grayscale')], format: 'png' },
+      { data: square.toString('base64') },
+    );
+    const pixels = await sharp(background).removeAlpha().raw().toBuffer();
+    assert.deepEqual([...pixels.subarray(0, 3)], [255, 255, 255]);
+    const mid = (64 * 128 + 64) * 3;
+    assert.equal(pixels[mid], pixels[mid + 2]);
+    await send('/workflows/preview', { flow: local, data: 'corrupt' }, 400);
+    await send('/workflows/preview', { flow: { ...local, steps: [step('enhance')] }, ...input }, 400);
+    await send(
+      '/workflows/preview',
+      { flow: { ...local, steps: [step('ocr'), step('vector', 'auto')], format: 'svg' }, ...input },
+      400,
+    );
+    assert.equal(calls, 0);
+    assert.equal(lastVision, undefined);
+    assert.deepEqual((await send('/workflow-runs')).runs, []);
     const saved = await send('/workflows', { ...local, apiKey: 'never store' }, 201);
     assert.equal(saved.apiKey, undefined);
     await send('/workflows/' + saved.id, { ...saved, name: 'copy' });
     assert.equal((await send('/workflows')).flows[0].name, 'copy');
     const batch = await draft(saved, 2);
+    assert.equal((await send(batch)).preview, undefined);
     await send(batch + '/inputs', { data: 'corrupt' }, 400);
     await send('/workflows/' + saved.id, {}, 200, 'DELETE');
     const trial = await finish(batch, 'trial', 'trial');
     assert.equal(trial.completed, 1);
+    assert.deepEqual(trial.preview, { index: 0, step: 3, ext: 'webp' });
+    assert.deepEqual((await send('/workflow-runs')).runs[0].preview, trial.preview);
+    assert.equal((await sharp(await binary(batch + '/files/0/3/webp?thumb')).metadata()).format, 'webp');
     assert.equal(trial.items[1].status, 'waiting');
     assert.equal(trial.flow.name, local.name);
     await finish(batch, 'completed', 'resume');
@@ -175,16 +227,11 @@ test(
     assert.equal((await sharp([...files.values()][0]).metadata()).format, 'webp');
     await send(batch + '/start', {}, 409);
     await send(batch + '/files/9/0/png', undefined, 404);
-    const sale = await draft(
-      {
-        ...local,
-        steps: [{ ...step('poster', 'night'), headline: '夏季新品 <A&B>', subtitle: '新品上市' }],
-        format: 'jpeg',
-      },
-      2,
-    );
+    const sale = await draft(posterFlow, 2);
     await finish(sale);
-    const poster = await sharp(await binary(sale + '/files/1/2/jpeg')).metadata();
+    const saleBytes = await binary(sale + '/files/1/2/jpeg');
+    assert.ok(saleBytes.equals(salePreview));
+    const poster = await sharp(saleBytes).metadata();
     assert.deepEqual([poster.width, poster.height, poster.format], [1200, 1600, 'jpeg']);
     await send(sale + '/inputs', { ...input, role: 'reference' }, 400);
     const ai = { ...local, steps: [step('prompt', 'fix'), step('enhance')] };
@@ -205,12 +252,20 @@ test(
     );
     await send(
       '/models',
-      { name: 'vision', model: 'vision', provider: 'local', type: 'vision', baseUrl, apiFormat: 'chat_completions' },
+      {
+        name: 'vision',
+        model: 'vision',
+        provider: 'local',
+        type: 'vision',
+        baseUrl,
+        apiFormat: 'chat_completions',
+      },
       201,
     );
     failAt = 2;
     const retry = await draft(ai, 2);
     const partial = await finish(retry, 'partial');
+    assert.deepEqual(partial.preview, { index: 1, step: 3, ext: 'webp' });
     assert.equal(partial.completed, 1, JSON.stringify(partial));
     assert.equal(partial.items[0].files.length, 2);
     assert.ok(!JSON.stringify(partial).includes('private test error'));
@@ -225,6 +280,12 @@ test(
     await send(paused + '/start', {});
     await send(paused + '/start', {}, 409);
     await send(paused, {}, 409, 'DELETE');
+    const queued = await draft(local);
+    const removed = await draft(local);
+    assert.equal((await send(queued + '/start', {})).position, 1);
+    assert.equal((await send(removed + '/start', {})).position, 2);
+    await send(queued, {}, 409, 'DELETE');
+    assert.equal((await send(removed + '/cancel', {})).status, 'canceled');
     await send(paused + '/pause', {});
     release();
     const waitState = async (status) => {
@@ -236,6 +297,8 @@ test(
       assert.fail(logs);
     };
     assert.equal((await waitState('paused')).items[0].files.length, 2);
+    for (let n = 0; n < 100 && (await send(queued)).status !== 'completed'; n++) await sleep(25);
+    assert.equal((await send(queued)).status, 'completed');
     block = new Promise((resolve) => {
       release = resolve;
     });
@@ -297,19 +360,66 @@ test(
       }),
     );
     const vector = await draft({ ...local, steps: [step('ocr'), step('vector', 'poster')], format: 'svg+png' });
-    await finish(vector);
+    assert.deepEqual((await finish(vector)).preview, { index: 0, step: 2, ext: 'png' });
     const svg = await binary(vector + '/files/0/2/svg');
     assert.match(svg.toString(), /<text .*工作流<\/text>/);
     assert.equal(readZip(await binary(vector + '/zip')).size, 2);
     assert.equal((await send('/projects')).projects.length, 0);
+    const multi = {
+      ...local,
+      steps: [step('enhance'), step('grayscale')],
+      branches: [
+        {
+          name: '广告',
+          from: 1,
+          steps: [{ type: 'poster', value: 'forest', headline: '{{商品}}' }],
+          format: 'jpeg',
+        },
+        { name: '标志', from: 0, steps: [step('vector', 'logo')], format: 'svg+png' },
+      ],
+    };
+    assert.ok((await send('/workflows/check', multi)).image);
+    assert.equal((await send('/workflows/check', { ...local, steps: [step('outfit', 'model')] })).pair, true);
+    await send('/workflows/check', { ...multi, modelId: 'gone' }, 400);
+    await send('/workflows', { ...multi, branches: [{ ...multi.branches[0], from: 5 }] }, 400);
+    const group = await draft(multi, 0);
+    const fromHistory = { source: { id: cutout.split('/').at(-1), index: 0, step: 0 }, name: 'reuse.png' };
+    await send(group + '/inputs', fromHistory, 400);
+    await send(group + '/inputs', { ...fromHistory, values: { 商品: 'a'.repeat(25) } }, 400);
+    for (const name of ['桃子', '芒果'])
+      await send(group + '/inputs', { ...fromHistory, values: { 商品: name } });
+    const was = calls;
+    const trialPack = await finish(group, 'trial', 'trial');
+    assert.equal(trialPack.completed, 3);
+    const pack = await finish(group, 'completed', 'resume');
+    assert.equal(calls - was, 2);
+    assert.equal(pack.items[4].values.商品, '芒果');
+    assert.equal(readZip(await binary(group + '/zip')).size, 8);
+    assert.notDeepEqual(await binary(group + '/files/1/3/jpeg'), await binary(group + '/files/4/3/jpeg'));
+    const placed = await send(group + '/project', { index: 'all', name: '套图' });
+    assert.equal(placed.count, 6);
+    await send(group + '/project', { index: 9, projectId: placed.projectId }, 400);
+    await send(group + '/project', { index: 1, projectId: placed.projectId });
+    assert.equal((await send('/projects')).projects[0].versionCount, 7);
+    const sheet = createZip([{ name: 'xl/worksheets/sheet1.xml', data: Buffer.from('<worksheet/>') }]);
+    assert.equal(
+      (await send('/workflows/sheet', { data: sheet.toString('base64') })).sheets['xl/worksheets/sheet1.xml'],
+      '<worksheet/>',
+    );
     const backup = await binary('/backup');
     const entries = readZip(backup);
-    const reference = [...entries].find(([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(red));
+    const reference = [...entries].find(
+      ([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(red),
+    );
     assert.ok(reference);
     const asset = [...entries].find(([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(svg));
     assert.ok(asset);
     const restore = (bytes) =>
-      fetch(base + '/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: bytes });
+      fetch(base + '/backup/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: bytes,
+      });
     const invalid = Buffer.alloc(svg.length, 32);
     entries.set(asset[0], invalid);
     const tampered = createZip([...entries].map(([name, data]) => ({ name, data })));
@@ -320,7 +430,8 @@ test(
     const incomplete = createZip([...entries].map(([name, data]) => ({ name, data })));
     assert.equal((await restore(incomplete)).status, 400);
     await send(vector, {}, 200, 'DELETE');
-    assert.equal((await restore(backup)).status, 200);
+    const restored = await restore(backup);
+    assert.equal(restored.status, 200, (await restored.text()) + logs.slice(-1500));
     if (child.exitCode === null) await once(child, 'exit');
     assert.equal(child.exitCode, 75);
     await boot();
@@ -336,11 +447,15 @@ test(
     await send(interrupted + '/start', {});
     for (let n = 0; n < 150 && calls === before; n++) await sleep(20);
     assert.equal(calls, before + 1);
+    const pendingRestart = await draft(local);
+    assert.equal((await send(pendingRestart + '/start', {})).status, 'queued');
     const stopped = once(child, 'exit');
     child.kill();
     await stopped;
     release();
     await boot();
+    assert.equal((await send(pendingRestart)).status, 'interrupted');
+    await finish(pendingRestart, 'completed', 'resume');
     const state = await send(interrupted);
     assert.equal(state.status, 'interrupted');
     assert.equal(state.items[0].files.length, 2);

@@ -149,7 +149,7 @@ ipcMain.on('local-storage', (event, operation, key, value) => {
   event.returnValue = null;
   if (event.sender !== mainWindow?.webContents || !event.senderFrame || !serverUrl ||
       new URL(event.senderFrame.url).origin !== serverUrl || typeof key !== 'string') return;
-  if (!['layerive-theme', 'pixelflow.view-mode', 'layerive-language'].includes(key) &&
+  if (!['layerive-theme', 'pixelflow.view-mode', 'layerive-language', 'layerive-workflow-stars'].includes(key) &&
       !/^layerive-draft:[a-f0-9-]{36}$/i.test(key)) return;
   const directory = path.join(app.getPath('userData'), 'preferences');
   const filename = path.join(directory, key.replace(':', '_') + '.txt');

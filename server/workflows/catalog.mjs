@@ -1,13 +1,14 @@
 // Pure data and validation shared with the editor. No user-supplied code or endpoints.
 export const nodes = {
   resize: { choices: { 1024: '1024 px', 1600: '1600 px', 2048: '2048 px', 4096: '4096 px' } },
+  fit: { choices: { '1080x1440': '3:4', '1080x1920': '9:16', '1920x1080': '16:9', '1080x1080': '1:1' } },
   square: { choices: { 1024: '1024 × 1024', 1600: '1600 × 1600', 2048: '2048 × 2048' } },
   background: { choices: { white: '', gray: '', black: '' } },
   rotate: { choices: { 90: '90°', 180: '180°', 270: '270°' } },
   grayscale: { choices: {} },
   poster: { choices: { coral: '', forest: '', night: '' } },
   outfit: { image: true, vision: true, choices: { model: '', garment: '' } },
-  product: { image: true, choices: { studio: '', scene: '' } },
+  product: { image: true, choices: { studio: '', scene: '', outdoor: '', holiday: '' } },
   enhance: { image: true, choices: {} },
   remove: { image: true, vision: true, choices: {} },
   colorize: {
@@ -37,8 +38,18 @@ export const templates = [
   { shop: 'cutout', steps: ['remove'], format: 'png' },
   { shop: 'studio', steps: ['product'], values: ['studio'], format: 'jpeg' },
   { shop: 'scene', steps: ['product'], values: ['scene'], format: 'jpeg' },
+  { steps: ['enhance'], format: 'png' },
+  { steps: ['colorize'], values: ['lineart_colorize'], format: 'png' },
+  { steps: ['vector'], values: ['logo'], format: 'svg+png' },
+  { steps: ['grayscale'], format: 'jpeg' },
+  { steps: ['fit'], values: ['1080x1080'], format: 'jpeg', extra: 'sizes' },
+  { steps: ['product'], values: ['studio'], format: 'jpeg', extra: 'scenes' },
+  { steps: ['remove', 'square', 'background'], format: 'jpeg', extra: 'pack' },
+  { steps: ['poster'], format: 'jpeg', extra: 'prices' },
 ];
 export const issues = {
+  branches: '最多 3 个附加分支，请检查分支名称、起点、步骤和格式',
+  variables: '请检查变量名及每张图片的变量值',
   poster: '海报标题需 1–24 个字符，副标题最多 48 个字符',
   outfit: '每个工作流只能添加一次模特换衣',
   reference: '请上传一张共用的模特或服装图片',
@@ -49,7 +60,7 @@ export const issues = {
   vector: '转 SVG 只能作为最后一步，且输出须包含 SVG',
   ocr: '文字识别后须直接转 SVG',
 };
-export function problem(flow) {
+function linearProblem(flow) {
   if (typeof flow?.name !== 'string' || !flow.name.trim() || flow.name.length > 50) return 'name';
   if (!Array.isArray(flow.steps) || !flow.steps.length || flow.steps.length > 10) return 'count';
   if (!formats.includes(flow.format)) return 'invalid';
@@ -57,7 +68,8 @@ export function problem(flow) {
     if (typeof step?.type !== 'string' || !Object.hasOwn(nodes, step.type) || typeof step.value !== 'string')
       return 'invalid';
     if (step.type === 'poster') {
-      const line = (text, max) => typeof text === 'string' && text.length <= max && !/[\x00-\x1f\x7f]/.test(text);
+      const line = (text, max) =>
+        typeof text === 'string' && text.length <= max && !/[\x00-\x1f\x7f]/.test(text);
       if (!line(step.headline, 24) || !step.headline.trim() || !line(step.subtitle ?? '', 48)) return 'poster';
     }
     if (step.type === 'outfit' && flow.steps.slice(0, index).some((s) => s.type === 'outfit')) return 'outfit';
@@ -70,10 +82,84 @@ export function problem(flow) {
     const choices = nodes[step.type].choices;
     if (step.type === 'prompt') {
       if (!step.value.trim() || step.value.length > 1000) return 'prompt';
-    } else if (Object.keys(choices).length ? !Object.hasOwn(choices, step.value) : step.value !== '') return 'invalid';
+    } else if (Object.keys(choices).length ? !Object.hasOwn(choices, step.value) : step.value !== '')
+      return 'invalid';
     if (step.type === 'ocr' && flow.steps[index + 1]?.type !== 'vector') return 'ocr';
     if (step.type === 'vector' && index !== flow.steps.length - 1) return 'vector';
   }
   if (flow.format.startsWith('svg') !== (flow.steps.at(-1).type === 'vector')) return 'vector';
+  return null;
+}
+
+// Extra outputs share a prefix of the main path, then run their own steps.
+export function pathFor(flow, branch = 0) {
+  if (!branch) return { steps: flow.steps, format: flow.format };
+  const { from, steps, format } = flow.branches[branch - 1];
+  return { steps: [...flow.steps.slice(0, from), ...steps], format };
+}
+export function allSteps(flow) {
+  return flow.steps.concat(...(flow.branches || []).map((b) => b.steps));
+}
+const token = /\{\{\s*([\p{L}\p{N}_-]{1,32})\s*\}\}/gu;
+function mapCopy(step, transform) {
+  const next = { ...step };
+  const fields = { poster: ['headline', 'subtitle'], prompt: ['value'], product: ['instruction'] };
+  for (const field of fields[step.type] || [])
+    if (typeof step[field] === 'string') next[field] = transform(step[field]);
+  return next;
+}
+export function variables(flow) {
+  const keys = new Set();
+  for (const step of allSteps(flow))
+    mapCopy(step, (text) => {
+      for (const match of text.matchAll(token)) keys.add(match[1]);
+      return text;
+    });
+  return [...keys];
+}
+export function substitute(steps, row) {
+  return steps.map((step) =>
+    mapCopy(step, (text) => text.replace(token, (_, key) => (Object.hasOwn(row, key) ? row[key] : ''))),
+  );
+}
+export function rowProblem(flow, row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return 'variables';
+  const keys = variables(flow);
+  if (
+    keys.some(
+      (k) => !Object.hasOwn(row, k) || typeof row[k] !== 'string' || !row[k].trim() || row[k].length > 1000,
+    )
+  )
+    return 'variables';
+  for (let i = 0; i <= (flow.branches?.length || 0); i++) {
+    const { steps, format } = pathFor(flow, i);
+    const issue = linearProblem({ name: flow.name, steps: substitute(steps, row), format });
+    if (issue) return issue;
+  }
+  return null;
+}
+export function problem(flow) {
+  const issue = linearProblem(flow);
+  if (issue) return issue;
+  if (flow.branches !== undefined) {
+    if (!Array.isArray(flow.branches) || flow.branches.length > 3) return 'branches';
+    for (const [i, b] of flow.branches.entries()) {
+      if (
+        !Number.isInteger(b?.from) ||
+        b.from < 0 ||
+        b.from > flow.steps.length ||
+        typeof b.name !== 'string' ||
+        !b.name.trim() ||
+        b.name.length > 32 ||
+        !Array.isArray(b.steps) ||
+        !b.steps.length ||
+        b.steps.some((s) => s?.type === 'outfit') ||
+        ['vector', 'ocr'].includes(flow.steps[b.from - 1]?.type) ||
+        linearProblem({ name: b.name, ...pathFor(flow, i + 1) })
+      )
+        return 'branches';
+    }
+  }
+  if (variables(flow).length > 20) return 'variables';
   return null;
 }

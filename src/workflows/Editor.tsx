@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react';
-import { nodes, formats, problem, type Kind } from '../../server/workflows/catalog.mjs';
+import { Branches, usePreflight } from './Branches';
+import { Choices } from './Choices';
+import { nodes, formats, problem, allSteps, type Kind } from '../../server/workflows/catalog.mjs';
 import { Icon } from '../Icon';
 import { useLanguage } from '../i18n';
 import type { ModelConfig } from '../types';
 import type { Workflow as Flow, WorkflowStep as Step } from '../types';
+import { WorkflowPreview, exampleFor } from './WorkflowPreview';
 import { CommerceFields } from './CommerceFields';
 import { icons, makeStep, usesModel } from './catalog';
 
@@ -29,7 +32,7 @@ export function Sequence({ flow, detailed = false }: { flow: Flow; detailed?: bo
 
 export function Notice({ flow }: { flow: Flow }) {
   const { t } = useLanguage();
-  const count = flow.steps.filter((s) => usesModel(s.type)).length;
+  const count = allSteps(flow).filter((s) => usesModel(s.type)).length;
   return <p className={count ? 'wf-warning' : ''}>{count ? t('wf.cost', { count }) : t('wf.offline')}</p>;
 }
 
@@ -39,7 +42,7 @@ type Props = {
   change: (flow: Flow) => void;
   busy: boolean;
   save: () => void;
-  run: () => void;
+  run: (test: Flow) => void;
 };
 export function RunSettings({ flow, models, change }: Pick<Props, 'flow' | 'models' | 'change'>) {
   const { t } = useLanguage();
@@ -59,7 +62,7 @@ export function RunSettings({ flow, models, change }: Pick<Props, 'flow' | 'mode
         </select>
       </label>
       {(['image', 'vision'] as const).map((kind) => {
-        if (!flow.steps.some((s) => nodes[s.type][kind])) return null;
+        if (!allSteps(flow).some((s) => nodes[s.type][kind])) return null;
         const key = kind === 'image' ? 'modelId' : 'visionModelId';
         const options = models.filter(
           (m) => m.type === kind && (kind === 'vision' || m.capabilities.includes('edit_prompt')),
@@ -97,32 +100,23 @@ export function StepFields({
   onChange: (step: Step) => void;
   lockMode?: boolean;
 }) {
-  const { t, tf } = useLanguage();
+  const { t } = useLanguage();
   const { type, value } = step;
   if (type === 'poster' || type === 'product' || type === 'outfit')
     return <CommerceFields step={step} lockMode={lockMode} onChange={onChange} />;
   const options = nodes[type].choices;
   if (type !== 'prompt' && !Object.keys(options).length) return null;
+  if (type !== 'prompt') return <Choices step={step} change={(value) => onChange({ ...step, value })} />;
   return (
     <label className="wf-step-field">
-      {t(`wf.node.${type}`)}
-      {type === 'prompt' ? (
-        <textarea
-          rows={4}
-          maxLength={1000}
-          placeholder={t('wf.prompt')}
-          value={value}
-          onChange={(e) => onChange({ ...step, value: e.target.value })}
-        />
-      ) : (
-        <select value={value} onChange={(e) => onChange({ ...step, value: e.target.value })}>
-          {Object.keys(options).map((v) => (
-            <option key={v} value={v}>
-              {options[v] || tf('wf.value.' + type + '.' + v, v)}
-            </option>
-          ))}
-        </select>
-      )}
+      {t('wf.node.prompt')}
+      <textarea
+        rows={4}
+        maxLength={1000}
+        placeholder={t('wf.prompt')}
+        value={value}
+        onChange={(e) => onChange({ ...step, value: e.target.value })}
+      />
     </label>
   );
 }
@@ -138,10 +132,64 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
     t(`wf.node.${kind}`).toLowerCase().includes(query.trim().toLowerCase()),
   );
   const issue = problem(flow);
+  const check = usePreflight(flow);
+  const [skip, setSkip] = useState<Set<Step>>(new Set());
+  const kept = flow.steps.filter((s) => !skip.has(s));
+  const skipped = allSteps(flow).some((s) => skip.has(s));
+  const test = skipped
+    ? {
+        ...flow,
+        steps: kept,
+        format:
+          kept.at(-1)?.type === 'vector' ? flow.format : flow.format.startsWith('svg') ? 'png' : flow.format,
+        branches: flow.branches?.map((b) => {
+          const steps = b.steps.filter((s) => !skip.has(s));
+          return {
+            ...b,
+            steps,
+            format: steps.at(-1)?.type !== 'vector' && b.format.startsWith('svg') ? 'png' : b.format,
+            from: flow.steps.slice(0, b.from).filter((s) => !skip.has(s)).length,
+          };
+        }),
+      }
+    : flow;
+  const toggle = (s: Step) => {
+    const next = new Set(skip);
+    if (!next.delete(s)) next.add(s);
+    setSkip(next);
+  };
+  const replaceStep = (old: Step, next: Step) => {
+    if (skip.has(old)) {
+      const updated = new Set(skip);
+      updated.delete(old);
+      updated.add(next);
+      setSkip(updated);
+    }
+  };
+  const debug = (list: Step[], i: number) => {
+    const s = list[i];
+    const steps =
+      s.type === 'ocr' ? [s, list[i + 1]?.type === 'vector' ? list[i + 1] : makeStep('vector', 'poster')] : [s];
+    run({
+      ...flow,
+      name: flow.name.trim() || t(`wf.node.${s.type}`),
+      steps,
+      branches: undefined,
+      format: steps.at(-1)?.type === 'vector' ? 'svg+png' : 'png',
+    });
+  };
   const update = (changes: Partial<Flow>) => change({ ...flow, ...changes });
   const steps = (list: Step[], index: number) => {
     const svg = list.some((s) => s.type === 'vector');
-    update({ steps: list, format: svg === flow.format.startsWith('svg') ? flow.format : svg ? 'svg+png' : 'png' });
+    update({
+      steps: list,
+      branches: flow.branches?.map((b) => {
+        const anchor = flow.steps[b.from - 1];
+        const pos = list.indexOf(anchor);
+        return { ...b, from: pos >= 0 ? pos + 1 : Math.min(b.from, list.length) };
+      }),
+      format: svg === flow.format.startsWith('svg') ? flow.format : svg ? 'svg+png' : 'png',
+    });
     select(Math.max(0, Math.min(index, list.length - 1)));
   };
   const move = (from: number, to: number) => {
@@ -184,7 +232,7 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
           value={flow.name}
           onChange={(e) => update({ name: e.target.value })}
         />
-        <button className="button secondary" disabled={!!issue || busy} onClick={run}>
+        <button className="button secondary" disabled={!!problem(test) || busy} onClick={() => run(test)}>
           <Icon name="image" />
           {t('wf.use')}
         </button>
@@ -218,7 +266,8 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
                         key={type}
                         disabled={
                           flow.steps.length >= 10 ||
-                          (['vector', 'ocr', 'outfit'].includes(type) && flow.steps.some((s) => s.type === type))
+                          (['vector', 'ocr', 'outfit'].includes(type) &&
+                            flow.steps.some((s) => s.type === type))
                         }
                         onClick={() => add(type)}
                       >
@@ -270,12 +319,16 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
                 <strong>
                   <Icon name={icons[s.type]} size={16} /> {i + 1}. {t(`wf.node.${s.type}`)}
                 </strong>
-                <small>{describe(s)}</small>
+                <small>{skip.has(s) ? t('wf.skipped') : describe(s)}</small>
               </button>
               <button title={t('wf.up')} disabled={!i} onClick={() => move(i, i - 1)}>
                 <Icon name="up" />
               </button>
-              <button title={t('wf.down')} disabled={i === flow.steps.length - 1} onClick={() => move(i, i + 1)}>
+              <button
+                title={t('wf.down')}
+                disabled={i === flow.steps.length - 1}
+                onClick={() => move(i, i + 1)}
+              >
                 <Icon name="down" />
               </button>
               <button
@@ -291,6 +344,15 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
               </button>
             </div>
           ))}
+          <Branches
+            flow={flow}
+            change={change}
+            edit
+            debug={debug}
+            skip={skip}
+            toggle={toggle}
+            replaceStep={replaceStep}
+          />
           <h3>
             <Icon name="download" />
             {flow.format.toUpperCase()}
@@ -305,11 +367,38 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
               <h2>
                 {selected + 1}. {t(`wf.node.${step.type}`)}
               </h2>
+              {exampleFor([step]) && <WorkflowPreview steps={[step]} />}
               <StepFields
                 step={step}
-                onChange={(next) => update({ steps: flow.steps.map((s, i) => (i === selected ? next : s)) })}
+                onChange={(next) => {
+                  replaceStep(step, next);
+                  update({ steps: flow.steps.map((s, i) => (i === selected ? next : s)) });
+                }}
               />
               {hint && <p>{hint}</p>}
+              {['product', 'prompt', 'poster'].includes(step.type) && <p>{t('wf.variableTip')}</p>}
+              <div className="wf-row wf-debug">
+                <button className="button secondary" onClick={() => debug(flow.steps, selected)}>
+                  {t('wf.debug')}
+                </button>
+                <button
+                  disabled={flow.steps.length >= 10 || ['outfit', 'vector', 'ocr'].includes(step.type)}
+                  onClick={() => {
+                    const next = flow.steps.slice();
+                    next.splice(selected + 1, 0, { ...step });
+                    steps(next, selected + 1);
+                  }}
+                >
+                  {t('wf.duplicateStep')}
+                </button>
+                <button aria-pressed={skip.has(step)} onClick={() => toggle(step)}>
+                  {t(skip.has(step) ? 'wf.enable' : 'wf.disable')}
+                </button>
+              </div>
+              <p>{t(skipped ? 'wf.testSkipped' : 'wf.debugHint')}</p>
+              {skipped && problem(test) && (
+                <p className="wf-warning">{tf('err.workflow.' + problem(test), '')}</p>
+              )}
               <hr />
             </>
           )}
@@ -319,6 +408,7 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
             <input type="checkbox" checked={flow.auto} onChange={(e) => update({ auto: e.target.checked })} />
             {t('wf.auto')}
           </label>
+          {check.notice}
           <Notice flow={flow} />
         </section>
       </fieldset>

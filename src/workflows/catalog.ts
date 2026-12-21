@@ -4,6 +4,7 @@ import type { IconName } from '../Icon';
 
 export const icons: Record<Kind, IconName> = {
   resize: 'sliders',
+  fit: 'grid',
   square: 'grid',
   background: 'layers',
   rotate: 'image',
@@ -18,7 +19,14 @@ export const icons: Record<Kind, IconName> = {
   ocr: 'eye',
   vector: 'vector',
 };
-export const emptyFlow: Flow = { name: '', steps: [], format: 'png', auto: false, modelId: '', visionModelId: '' };
+export const emptyFlow: Flow = {
+  name: '',
+  steps: [],
+  format: 'png',
+  auto: false,
+  modelId: '',
+  visionModelId: '',
+};
 export const usesModel = (type: Kind) => !!(nodes[type].image || nodes[type].vision);
 export const makeStep = (type: Kind, value?: string): Step => ({
   type,

@@ -170,14 +170,41 @@ export const api = {
 const workflowPath = '/api/workflows';
 const runPath = '/api/workflow-runs';
 const workflowPost = <T>(path: string, input: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(input) });
+type WorkflowSource = {id:string; index:number|'reference'; step:number};
+const origins = new WeakMap<File,WorkflowSource>();
+const workflowInput = async (file: File) => origins.has(file) ? {source: origins.get(file)} : {data: await readFileAsDataUrl(file)};
 export const workflowApi = {
+  sourceURL:(file:Blob,thumb:boolean)=>{
+    const ref=file instanceof File && origins.get(file);
+    return ref?runPath+'/'+ref.id+'/files/'+ref.index+'/'+ref.step+'/png'+(thumb?'?thumb':''):undefined;
+  },
+  // A lightweight handle keeps a 50-image history batch out of browser memory.
+  original: (source:WorkflowSource,name:string)=>{
+    const file=new File([],name,{type:'image/png'});
+    origins.set(file,source);
+    return file;
+  },
+  check: (flow:Workflow) => workflowPost<{image?:string;vision?:string;pair:boolean}>(workflowPath+'/check', flow),
+  sheet: (data:string) => workflowPost<{book:string;rels:string;sheets:Record<string,string>;strings?:string}>(workflowPath+'/sheet',{data}),
+  project: (id:string,index:number|'all',projectId:string,name:string) =>
+    workflowPost<{projectId:string;count:number}>(runPath+'/'+id+'/project',{index,projectId,name}),
+  preview: async (flow: Workflow, file: File, signal: AbortSignal) => {
+    const data = await workflowInput(file);
+    signal.throwIfAborted();
+    const response = await fetch(workflowPath + '/preview', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flow, ...data }),
+    });
+    await checkResponse(response);
+    return response.blob();
+  },
   flows: () => request<{ flows: Workflow[] }>(workflowPath),
   history: () => request<{ runs: WorkflowSummary[] }>(runPath),
   save: (flow: Workflow) => workflowPost<Workflow>(flow.id ? workflowPath + '/' + flow.id : workflowPath, flow),
   delete: (id: string, isRun = false) => request((isRun ? runPath : workflowPath) + '/' + id, { method: 'DELETE' }),
   create: (flow: Workflow) => workflowPost<WorkflowRun>(runPath, flow),
-  upload: async (id: string, file: File, role?: 'reference') => workflowPost<WorkflowRun>(runPath + '/' + id + '/inputs', {
-    name: file.name, data: await readFileAsDataUrl(file), role,
+  upload: async (id: string, file: File, role?: 'reference',values?:Record<string,string>) => workflowPost<WorkflowRun>(runPath + '/' + id + '/inputs', {
+    name: file.name, ...await workflowInput(file), role, values,
   }),
   get: (id: string) => request<WorkflowRun>(runPath + '/' + id),
   act: (id: string, action: string, index?: number) => workflowPost<WorkflowRun>(runPath + '/' + id + '/' + action, { index }),

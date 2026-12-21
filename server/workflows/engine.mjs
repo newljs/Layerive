@@ -1,10 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { readZip } from '../zip.mjs';
+import { allSteps, pathFor, variables, substitute, rowProblem, issues } from './catalog.mjs';
+import { saveResults } from './project.mjs';
 import sharp from 'sharp';
 import { db, uid, now } from '../db.mjs';
 import { body, httpError } from '../http-request.mjs';
 import { withArchiveTransfer, streamZipResponse } from '../archives.mjs';
-import { processStep, resolveModels } from './processing.mjs';
+import { processStep, resolveModels, previewSteps } from './processing.mjs';
 import {
   initWorkflows,
   spec,
@@ -22,6 +25,7 @@ const conflict = () => httpError(409, 'workflow.busy', '任务状态已改变或
 const invalid = () => httpError(400, 'workflow.invalid', '步骤或参数无效');
 const extensions = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml' };
 
+const width = (flow) => (flow.branches?.length || 0) + 1;
 function filename(item, index, ext) {
   const name = Array.from(item.name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]/gu, '_'))
     .slice(0, 80)
@@ -33,20 +37,52 @@ function outputs(flow) {
   return flow.format === 'svg+png' ? ['svg', 'png'] : [flow.format];
 }
 
+async function inputBytes(input) {
+  if (!input.source) return normalizeInput(input.data);
+  const { id, index, step } = input.source;
+  if (
+    typeof id !== 'string' ||
+    !Number.isInteger(step) ||
+    step < 0 ||
+    !((index === 'reference' && step === 0) || (Number.isInteger(index) && index >= 0))
+  )
+    throw invalid();
+  const source = loadRun(id);
+  const asset = index === 'reference' ? source.reference?.png : source.items[index]?.files[step]?.png;
+  return readFile(assetPath(source, asset));
+}
 async function append(run, input) {
   const shared = input.role === 'reference';
   if (input.role !== undefined && !shared) throw invalid();
   if (shared && !run.flow.steps.some((s) => s.type === 'outfit')) throw invalid();
-  if (run.status !== 'draft' || (shared ? run.reference : run.items.length >= 50)) throw conflict();
+  if (run.status !== 'draft' || (shared ? run.reference : run.items.length >= width(run.flow) * 50))
+    throw conflict();
+  const keys = variables(run.flow);
+  const row = input.values ?? {};
+  const issue = !shared && rowProblem(run.flow, row);
+  if (issue) throw httpError(400, 'workflow.' + issue, issues[issue]);
+  const png = await inputBytes(input);
+  const name = String(input.name || 'image').slice(0, 160);
+  const file = { png: await storeFile(run, png) };
+  if (shared) run.reference = { name, ...file };
+  else {
+    const values = keys.length ? Object.fromEntries(keys.map((k) => [k, row[k]])) : undefined;
+    for (let branch = 0; branch < width(run.flow); branch++)
+      run.items.push({ name, status: 'waiting', files: [file], values, ...(branch && { branch }) });
+  }
+  persist(run);
+}
+
+async function normalizeInput(data) {
   const bytes = Buffer.from(
-    String(input.data || '')
+    String(data || '')
       .split(',')
       .at(-1),
     'base64',
   );
   if (!bytes.length || bytes.length > 10 * 1024 * 1024)
     throw httpError(400, 'image.tooLarge', '单张图片不能超过 10 MB');
-  const png = await (async () => {
+  return (async () => {
     const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
     const meta = await image.metadata();
     if (!['png', 'jpeg', 'webp'].includes(meta.format) || meta.pages > 1) throw invalid();
@@ -54,11 +90,6 @@ async function append(run, input) {
   })().catch(() => {
     throw httpError(400, 'image.unreadable', '请选择有效的静态 PNG、JPEG 或 WebP');
   });
-  const name = String(input.name || 'image').slice(0, 160);
-  const file = { png: await storeFile(run, png) };
-  if (shared) run.reference = { name, ...file };
-  else run.items.push({ name, status: 'waiting', files: [file] });
-  persist(run);
 }
 
 function runSteps(flow) {
@@ -66,14 +97,22 @@ function runSteps(flow) {
 }
 
 async function execute(run, models, controller, services) {
-  const steps = runSteps(run.flow);
+  const size = width(run.flow);
   try {
-    for (const item of run.trial ? run.items.slice(0, 1) : run.items) {
+    for (const [i, item] of (run.trial ? run.items.slice(0, size) : run.items).entries()) {
       if (controller.signal.aborted || run.pausing) break;
       if (item.status !== 'waiting') continue;
       item.status = 'running';
       persist(run);
       try {
+        const route = pathFor(run.flow, item.branch);
+        const steps = runSteps(item.values ? { ...route, steps: substitute(route.steps, item.values) } : route);
+        if (item.branch) {
+          const from = run.flow.branches[item.branch - 1].from;
+          const main = run.items[i - item.branch];
+          if (main.files.length <= from) throw httpError(422, 'workflow.prefix', '请先重试主线失败的共用步骤');
+          if (item.files.length <= from) item.files = main.files.slice(0, from + 1);
+        }
         while (item.files.length <= steps.length) {
           const step = steps[item.files.length - 1];
           // PNG checkpoints already contain the exact final output.
@@ -85,7 +124,15 @@ async function execute(run, models, controller, services) {
           }
           const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)]);
           const shared = step.type === 'outfit' ? assetPath(run, run.reference.png) : undefined;
-          const result = await processStep(sourcePath(run, item), step, item.lines, models, signal, services, shared);
+          const result = await processStep(
+            sourcePath(run, item),
+            step,
+            item.lines,
+            models,
+            signal,
+            services,
+            shared,
+          );
           signal.throwIfAborted();
           const files = {};
           for (const [ext, bytes] of Object.entries(result)) {
@@ -120,7 +167,7 @@ async function execute(run, models, controller, services) {
       ? 'canceled'
       : run.pausing
         ? 'paused'
-        : run.trial && run.items.length > 1
+        : run.trial && run.items.length > size
           ? 'trial'
           : run.items.some((i) => i.status === 'failed')
             ? 'partial'
@@ -133,18 +180,60 @@ async function execute(run, models, controller, services) {
 export function createWorkflows(services) {
   initWorkflows();
   let active;
+  const queue = [];
+  const describe = (run) =>
+    run.status === 'queued' ? { ...summary(run), position: queue.indexOf(run.id) + 1 } : summary(run);
+  const detail = (run) => ({ ...publicRun(run), ...describe(run) });
+  let preview;
+  async function renderPreview(req, res) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    res.once('close', () => controller.abort());
+    const input = await body(req);
+    const flow = spec(input?.flow);
+    if (flow.branches) throw invalid();
+    const vector = flow.format.startsWith('svg');
+    // Bound concurrent decodes. Let an aborted preview unwind before replacing it.
+    if (preview?.signal.aborted) await preview.job.catch(() => {});
+    if (preview || (vector && active)) throw conflict();
+    const job = (async () => {
+      signal.throwIfAborted();
+      const png = await inputBytes(input);
+      const bytes = await previewSteps(png, flow, signal);
+      signal.throwIfAborted();
+      const format = vector ? 'png' : flow.format;
+      res.writeHead(200, {
+        'Content-Type': extensions[format],
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(bytes);
+    })();
+    preview = { controller, signal, job, vector };
+    try {
+      await job;
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error.status) throw error;
+      throw httpError(422, 'workflow.preview', '预览失败，请检查图片或参数');
+    } finally {
+      preview = undefined;
+    }
+  }
   const locks = new Set();
   function start(run, action, index) {
-    if (active || !run.items.length || services.restoring()) throw conflict();
+    if (!run.items.length || services.restoring()) throw conflict();
     if (['start', 'trial'].includes(action)) {
       if (run.status !== 'draft') throw conflict();
-      run.trial = action === 'trial' && run.items.length > 1;
+      run.trial = action === 'trial' && run.items.length > width(run.flow);
     } else if (action === 'resume') {
       if (!['trial', 'interrupted', 'paused', 'canceled'].includes(run.status)) throw conflict();
       if (run.status === 'trial') run.trial = false;
     } else if (action === 'retry') {
       if (!['trial', 'partial'].includes(run.status)) throw conflict();
-      const failed = run.items.filter((item, i) => item.status === 'failed' && (index === undefined || index === i));
+      const failed = run.items.filter(
+        (item, i) => item.status === 'failed' && (index === undefined || index === i),
+      );
       if (!failed.length) throw conflict();
       for (const item of failed) {
         item.status = 'waiting';
@@ -157,6 +246,28 @@ export function createWorkflows(services) {
     const models = resolveModels(run.flow, services);
     run.flow.modelId = models.model?.id || '';
     run.flow.visionModelId = models.vision?.id || '';
+    if (active || queue.length) {
+      run.status = 'queued';
+      persist(run);
+      queue.push(run.id);
+      return;
+    }
+    launch(run, models);
+  }
+  function next() {
+    while (!active && queue.length && !services.restoring()) {
+      const id = queue.shift();
+      const run = loadRun(id);
+      if (run.status !== 'queued') continue;
+      try {
+        launch(run, resolveModels(run.flow, services));
+      } catch {
+        run.status = 'interrupted';
+        persist(run);
+      }
+    }
+  }
+  function launch(run, models) {
     run.status = 'running';
     delete run.pausing;
     persist(run);
@@ -167,6 +278,7 @@ export function createWorkflows(services) {
         await execute(run, models, controller, services);
       } finally {
         active = undefined;
+        next();
       }
     });
   }
@@ -175,6 +287,40 @@ export function createWorkflows(services) {
     const reply = (payload, status = 200) => services.json(res, status, payload);
     const [, , group, id, action, index, step, ext, ...extra] = pathname.split('/');
     const method = req.method;
+    if (pathname === '/api/workflows/preview' && method === 'POST') return renderPreview(req, res);
+    if (pathname === '/api/workflows/check' && method === 'POST') {
+      const flow = spec(await body(req, 128 * 1024));
+      const { model, vision } = resolveModels(flow, services);
+      return reply({
+        image: model?.name,
+        vision: vision?.name,
+        pair: allSteps(flow).some((s) => s.type === 'outfit'),
+      });
+    }
+    if (pathname === '/api/workflows/sheet' && method === 'POST') {
+      const input = await body(req, 3 * 1024 * 1024);
+      try {
+        const zip = readZip(Buffer.from(input.data, 'base64'), {
+          maxEntries: 160,
+          maxEntryBytes: 2_000_000,
+          maxTotalBytes: 6_000_000,
+        });
+        const xml = (file) => zip.get('xl/' + file)?.toString('utf8');
+        const sheets = Object.fromEntries(
+          [...zip.keys()]
+            .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k))
+            .map((k) => [k, zip.get(k).toString('utf8')]),
+        );
+        return reply({
+          sheets,
+          book: xml('workbook.xml'),
+          rels: xml('_rels/workbook.xml.rels'),
+          strings: xml('sharedStrings.xml'),
+        });
+      } catch {
+        throw httpError(400, 'workflow.sheet', '请检查 Excel 文件');
+      }
+    }
     if (group === 'workflows') {
       if (action || (id && !/^[a-f0-9-]+$/.test(id))) throw invalid();
       if (!id && method === 'GET') {
@@ -200,7 +346,7 @@ export function createWorkflows(services) {
     if (!id && method === 'GET') {
       const runs = [];
       for (const row of db.prepare('SELECT state FROM workflow_runs ORDER BY updated_at DESC').iterate())
-        runs.push(summary(JSON.parse(row.state)));
+        runs.push(describe(JSON.parse(row.state)));
       return reply({ runs });
     }
     if (!id && method === 'POST') {
@@ -208,10 +354,10 @@ export function createWorkflows(services) {
       resolveModels(flow, services);
       const run = { id: uid(), flow, status: 'draft', items: [] };
       persist(run);
-      return reply(publicRun(run), 201);
+      return reply(detail(run), 201);
     }
     const run = loadRun(id);
-    if (method === 'GET' && !action) return reply(publicRun(run));
+    if (method === 'GET' && !action) return reply(detail(run));
     const sharedFile = index === 'reference' && step === '0' && ext === 'png';
     if (
       method === 'GET' &&
@@ -225,7 +371,7 @@ export function createWorkflows(services) {
       const asset = sharedFile ? item?.png : item?.files[+step]?.[ext];
       const absolute = assetPath(run, asset);
       if (ext !== 'svg' && url.searchParams.has('thumb')) {
-        const thumb = await sharp(absolute)
+        const thumb = await sharp(await readFile(absolute))
           .resize(280, 280, { fit: 'inside', withoutEnlargement: true })
           .webp()
           .toBuffer();
@@ -245,7 +391,8 @@ export function createWorkflows(services) {
         ...(download
           ? {
               'Content-Disposition':
-                "attachment; filename*=UTF-8''" + encodeURIComponent(filename(item, sharedFile ? 0 : +index, ext)),
+                "attachment; filename*=UTF-8''" +
+                encodeURIComponent(filename(item, sharedFile ? 0 : +index, ext)),
             }
           : {}),
       });
@@ -257,8 +404,10 @@ export function createWorkflows(services) {
       if (method === 'GET' && action === 'zip') {
         const entries = run.items.flatMap((item, i) =>
           item.status === 'done'
-            ? outputs(run.flow).map((format) => ({
-                name: filename(item, i, format),
+            ? outputs(pathFor(run.flow, item.branch)).map((format) => ({
+                name:
+                  (run.flow.branches ? (item.branch ? 'branch-' + item.branch : 'main') + '/' : '') +
+                  filename(item, i, format),
                 absolute: assetPath(run, item.files.at(-1)[format]),
               }))
             : [],
@@ -269,13 +418,21 @@ export function createWorkflows(services) {
         );
       }
       if (method === 'DELETE' && !action) {
-        if (active?.run.id === id) throw conflict();
+        if (active?.run.id === id || run.status === 'queued') throw conflict();
         await removeRun(run);
         return reply({ ok: true });
       }
       if (method !== 'POST') throw invalid();
+      if (action === 'project') return reply(await saveResults(run, await body(req, 4096), services));
       if (action === 'inputs') await append(run, await body(req));
       else if (action === 'pause' || action === 'cancel') {
+        const pending = queue.indexOf(id);
+        if (pending >= 0 && action === 'cancel') {
+          queue.splice(pending, 1);
+          run.status = 'canceled';
+          persist(run);
+          return reply(detail(run));
+        }
         if (active?.run.id !== id) throw conflict();
         if (action === 'pause') {
           active.run.pausing = true;
@@ -284,7 +441,13 @@ export function createWorkflows(services) {
         return reply(publicRun(active.run));
       } else {
         const input = await body(req, 1024);
-        start(run, action, input.index);
+        if (preview?.vector) {
+          preview.controller.abort();
+          await preview.job.catch(() => {});
+        }
+        const fresh = loadRun(id);
+        start(fresh, action, input.index);
+        return reply(detail(fresh));
       }
       return reply(publicRun(run));
     } finally {
