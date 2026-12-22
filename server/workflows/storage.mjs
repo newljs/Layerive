@@ -101,6 +101,7 @@ export function summary(run) {
     updatedAt,
     trial: !!trial,
     pausing: !!run.pausing,
+    ...(run.error && { error: run.error }),
     count: items.length,
     completed: items.filter((i) => i.status === 'done').length,
     ...(ext && { preview: { index, step: files.length - 1, ext } }),

@@ -1,7 +1,15 @@
 import { useRef, useState } from 'react';
 import { Branches, usePreflight } from './Branches';
 import { Choices } from './Choices';
-import { nodes, formats, problem, allSteps, type Kind } from '../../server/workflows/catalog.mjs';
+import {
+  nodes,
+  formats,
+  problem,
+  allSteps,
+  rebaseBranches,
+  trialSpec,
+  type Kind,
+} from '../../server/workflows/catalog.mjs';
 import { Icon } from '../Icon';
 import { useLanguage } from '../i18n';
 import type { ModelConfig } from '../types';
@@ -132,27 +140,10 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
     t(`wf.node.${kind}`).toLowerCase().includes(query.trim().toLowerCase()),
   );
   const issue = problem(flow);
-  const check = usePreflight(flow);
   const [skip, setSkip] = useState<Set<Step>>(new Set());
-  const kept = flow.steps.filter((s) => !skip.has(s));
   const skipped = allSteps(flow).some((s) => skip.has(s));
-  const test = skipped
-    ? {
-        ...flow,
-        steps: kept,
-        format:
-          kept.at(-1)?.type === 'vector' ? flow.format : flow.format.startsWith('svg') ? 'png' : flow.format,
-        branches: flow.branches?.map((b) => {
-          const steps = b.steps.filter((s) => !skip.has(s));
-          return {
-            ...b,
-            steps,
-            format: steps.at(-1)?.type !== 'vector' && b.format.startsWith('svg') ? 'png' : b.format,
-            from: flow.steps.slice(0, b.from).filter((s) => !skip.has(s)).length,
-          };
-        }),
-      }
-    : flow;
+  const test = skipped ? trialSpec(flow, skip) : flow;
+  const check = usePreflight(test);
   const toggle = (s: Step) => {
     const next = new Set(skip);
     if (!next.delete(s)) next.add(s);
@@ -183,11 +174,7 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
     const svg = list.some((s) => s.type === 'vector');
     update({
       steps: list,
-      branches: flow.branches?.map((b) => {
-        const anchor = flow.steps[b.from - 1];
-        const pos = list.indexOf(anchor);
-        return { ...b, from: pos >= 0 ? pos + 1 : Math.min(b.from, list.length) };
-      }),
+      branches: rebaseBranches(flow, list),
       format: svg === flow.format.startsWith('svg') ? flow.format : svg ? 'svg+png' : 'png',
     });
     select(Math.max(0, Math.min(index, list.length - 1)));
@@ -409,7 +396,7 @@ export function Editor({ flow, models, change, busy, save, run }: Props) {
             {t('wf.auto')}
           </label>
           {check.notice}
-          <Notice flow={flow} />
+          <Notice flow={test} />
         </section>
       </fieldset>
     </>

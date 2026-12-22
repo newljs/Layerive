@@ -97,6 +97,35 @@ export function pathFor(flow, branch = 0) {
   const { from, steps, format } = flow.branches[branch - 1];
   return { steps: [...flow.steps.slice(0, from), ...steps], format };
 }
+// Keep the last surviving shared step as the anchor. Deletion must never
+// silently pull a later operation into a branch.
+export function rebaseBranches(flow, steps) {
+  return flow.branches?.map((branch) => {
+    const anchor = flow.steps.slice(0, branch.from).findLast((s) => steps.includes(s));
+    return { ...branch, from: anchor ? steps.indexOf(anchor) + 1 : 0 };
+  });
+}
+
+export function trialSpec(flow, skip) {
+  const keep = (path) => {
+    const steps = path.steps.filter((s) => !skip.has(s));
+    const format = steps.at(-1)?.type !== 'vector' && path.format.startsWith('svg') ? 'png' : path.format;
+    return { ...path, steps, format };
+  };
+  const main = keep(flow);
+  const branches = rebaseBranches(flow, main.steps)
+    ?.filter((b) => !b.steps.length || b.steps.some((s) => !skip.has(s)))
+    .map(keep);
+  return { ...main, branches: branches?.length ? branches : undefined };
+}
+
+export function blockedByMain(run, index) {
+  const item = run.items[index];
+  if (!item?.branch) return false;
+  const from = run.flow.branches[item.branch - 1].from;
+  return run.items[index - item.branch].files.length <= from;
+}
+
 export function allSteps(flow) {
   return flow.steps.concat(...(flow.branches || []).map((b) => b.steps));
 }

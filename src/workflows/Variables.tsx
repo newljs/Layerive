@@ -1,36 +1,10 @@
 import { useRef, useState } from 'react';
+import { csv, sharedString } from './sheet.mjs';
 import { useLanguage } from '../i18n';
 import { readFileAsDataUrl, workflowApi } from '../api';
 
 export type Rows = Map<File, Record<string, string>>;
 
-function csv(text: string) {
-  let quote = false,
-    cell = '',
-    row: string[] = [];
-  const rows: string[][] = [];
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      if (quote && text[i + 1] === '"') {
-        i++;
-        cell += '"';
-      } else quote = !quote;
-    } else if (!quote && ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (!quote && (ch === '\r' || ch === '\n')) {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      rows.push([...row, cell]);
-      row = [];
-      cell = '';
-      if (rows.length > 51) throw Error();
-    } else cell += ch;
-  }
-  if (quote) throw Error();
-  if (row.length || cell) rows.push([...row, cell]);
-  return rows;
-}
 async function excel(file: File) {
   const { book, rels, sheets, strings } = await workflowApi.sheet(
     (await readFileAsDataUrl(file)).split(',')[1],
@@ -63,7 +37,7 @@ async function excel(file: File) {
       const v = c.getElementsByTagNameNS('*', 'v')[0]?.textContent || '';
       const type = c.getAttribute('t');
       if (type === 'e' || i >= 256) throw Error();
-      row[i] = type === 'inlineStr' ? text(c) : type === 's' ? pool[Number(v)] || '' : v;
+      row[i] = type === 'inlineStr' ? text(c) : type === 's' ? sharedString(pool, v) : v;
     }
     if (!row.some((v) => v.trim())) continue;
     if (Number(r.getAttribute('r')) !== rows.length + 1 || rows.length >= 51) throw Error();
@@ -90,6 +64,8 @@ export function Variables({
   const picker = useRef<HTMLInputElement>(null);
   const [message, set] = useState('');
   const file = files[selected];
+  const values = rows.get(file);
+  const field = (key: string) => (values && Object.hasOwn(values, key) ? values[key] : '');
   const apply = (key: string, value: string, all = false) => {
     const next = new Map(rows);
     for (const f of all ? files : [file]) next.set(f, { ...rows.get(f), [key]: value });
@@ -98,7 +74,7 @@ export function Variables({
   const load = (sheet: File) =>
     execute(async () => {
       try {
-        if (sheet.size > 2 * 1024 * 1024) throw Error();
+        if (sheet.size > 2 * 1024 * 1024 || !/\.(csv|xlsx)$/i.test(sheet.name)) throw Error();
         const [head, ...data] = /\.xlsx$/i.test(sheet.name)
           ? await excel(sheet)
           : csv(new TextDecoder('utf-8', { fatal: true }).decode(await sheet.arrayBuffer()));
@@ -159,13 +135,9 @@ export function Variables({
             <label key={key}>
               {key}
               <span className="wf-row">
-                <input
-                  value={rows.get(file)?.[key] || ''}
-                  maxLength={1000}
-                  onChange={(e) => apply(key, e.target.value)}
-                />
+                <input value={field(key)} maxLength={1000} onChange={(e) => apply(key, e.target.value)} />
                 {files.length > 1 && (
-                  <button onClick={() => apply(key, rows.get(file)?.[key] || '', true)}>{t('wf.fill')}</button>
+                  <button onClick={() => apply(key, field(key), true)}>{t('wf.fill')}</button>
                 )}
               </span>
             </label>

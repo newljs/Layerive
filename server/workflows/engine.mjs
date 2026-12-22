@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readZip } from '../zip.mjs';
-import { allSteps, pathFor, variables, substitute, rowProblem, issues } from './catalog.mjs';
+import { allSteps, blockedByMain, pathFor, variables, substitute, rowProblem, issues } from './catalog.mjs';
 import { saveResults } from './project.mjs';
 import sharp from 'sharp';
 import { db, uid, now } from '../db.mjs';
@@ -96,6 +96,12 @@ function runSteps(flow) {
   return flow.format.startsWith('svg') ? flow.steps : [...flow.steps, { type: 'output', value: flow.format }];
 }
 
+function errorCode(error) {
+  // Only expose stable codes. Model responses and file paths stay out of history.
+  if (error.status && /^[a-zA-Z]+\.[a-zA-Z]+$/.test(error.code)) return error.code;
+  return error.name === 'TimeoutError' ? 'workflow.timeout' : 'workflow.failed';
+}
+
 async function execute(run, models, controller, services) {
   const size = width(run.flow);
   try {
@@ -150,15 +156,7 @@ async function execute(run, models, controller, services) {
         }
       } catch (error) {
         item.status = controller.signal.aborted ? 'waiting' : 'failed';
-        if (item.status === 'failed') {
-          // Never persist provider responses, prompts containing secrets, or file paths as errors.
-          item.error =
-            error.status && /^[a-zA-Z]+\.[a-zA-Z]+$/.test(error.code)
-              ? error.code
-              : error.name === 'TimeoutError'
-                ? 'workflow.timeout'
-                : 'workflow.failed';
-        }
+        if (item.status === 'failed') item.error = errorCode(error);
         persist(run);
       }
     }
@@ -235,6 +233,7 @@ export function createWorkflows(services) {
         (item, i) => item.status === 'failed' && (index === undefined || index === i),
       );
       if (!failed.length) throw conflict();
+      if (index !== undefined && blockedByMain(run, index)) throw conflict();
       for (const item of failed) {
         item.status = 'waiting';
         delete item.error;
@@ -244,6 +243,7 @@ export function createWorkflows(services) {
     if (run.flow.steps.some((s) => s.type === 'outfit') && !run.reference)
       throw httpError(400, 'workflow.reference', '请上传共用参考图');
     const models = resolveModels(run.flow, services);
+    delete run.error;
     run.flow.modelId = models.model?.id || '';
     run.flow.visionModelId = models.vision?.id || '';
     if (active || queue.length) {
@@ -261,7 +261,8 @@ export function createWorkflows(services) {
       if (run.status !== 'queued') continue;
       try {
         launch(run, resolveModels(run.flow, services));
-      } catch {
+      } catch (error) {
+        run.error = errorCode(error);
         run.status = 'interrupted';
         persist(run);
       }
@@ -423,7 +424,10 @@ export function createWorkflows(services) {
         return reply({ ok: true });
       }
       if (method !== 'POST') throw invalid();
-      if (action === 'project') return reply(await saveResults(run, await body(req, 4096), services));
+      if (action === 'project') {
+        if (run.status === 'running' || run.status === 'queued') throw conflict();
+        return reply(await saveResults(run, await body(req, 4096), services));
+      }
       if (action === 'inputs') await append(run, await body(req));
       else if (action === 'pause' || action === 'cancel') {
         const pending = queue.indexOf(id);

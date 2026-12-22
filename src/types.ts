@@ -17,6 +17,7 @@ export type WorkflowSummary = {
   flow: Workflow;
   preview?: { index: number; step: number; ext: 'png' | 'jpeg' | 'webp' };
   position?: number;
+  error?: string;
   status: 'queued' | 'draft' | 'running' | 'paused' | 'trial' | 'interrupted' | 'canceled' | 'partial' | 'completed';
   updatedAt: string;
   trial: boolean;

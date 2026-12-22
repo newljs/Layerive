@@ -7,8 +7,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import sharp from 'sharp';
+import { csv, sharedString } from '../src/workflows/sheet.mjs';
 import { createZip, readZip } from './zip.mjs';
-import { templates, nodes, problem } from './workflows/catalog.mjs';
+import { templates, nodes, problem, rebaseBranches, trialSpec } from './workflows/catalog.mjs';
 
 const step = (type, value = '') => ({ type, value });
 const local = {
@@ -17,6 +18,52 @@ const local = {
   steps: [step('rotate', '90'), step('resize', '1024')],
   format: 'webp',
 };
+test('workflow variable imports preserve quoted rows and never treat a blank XLSX index as zero', () => {
+  const pool = ['商品名', '芒果'];
+  assert.equal(sharedString(pool, '0'), '商品名');
+  assert.equal(sharedString(pool, '1'), '芒果');
+  assert.equal(sharedString(pool, '  '), '');
+  assert.equal(sharedString(pool, ''), '');
+  assert.throws(() => sharedString(pool, '2'));
+  assert.throws(() => sharedString(pool, '1e0'));
+  assert.deepEqual(csv('商品名,说明\r\n"芒果,青","首行\n""新品"""\r\n桃子,""'), [
+    ['商品名', '说明'],
+    ['芒果,青', '首行\n"新品"'],
+    ['桃子', ''],
+  ]);
+  assert.throws(() => csv('a"b"'));
+  assert.throws(() => csv('"a"b'));
+  assert.throws(() => csv('"a'));
+  assert.throws(() => csv('a\n'.repeat(51) + 'b'));
+});
+
+test('workflow branches follow surviving anchors and trial skips leave the saved workflow intact', () => {
+  const [rotate, resize] = local.steps;
+  const ai = step('enhance');
+  const vector = step('vector', 'logo');
+  const flow = {
+    ...local,
+    steps: [rotate, resize, ai],
+    branches: [
+      { from: 1, name: 'A', steps: [step('grayscale'), vector], format: 'svg' },
+      { from: 2, name: 'B', steps: [step('enhance')], format: 'png' },
+    ],
+  };
+  const original = structuredClone(flow);
+  const anchors = (steps) => rebaseBranches(flow, steps).map((b) => b.from);
+  assert.deepEqual(anchors([resize, ai]), [0, 1]);
+  assert.deepEqual(anchors([rotate, ai]), [1, 1]);
+  assert.deepEqual(anchors([resize, rotate, ai]), [2, 1]);
+  const skip = new Set([rotate, ai, vector, ...flow.branches[1].steps]);
+  const trial = trialSpec(flow, skip);
+  assert.equal(problem(trial), null);
+  assert.deepEqual(trial.steps, [resize]);
+  assert.deepEqual(trial.branches, [{ from: 0, name: 'A', steps: [step('grayscale')], format: 'png' }]);
+  skip.add(flow.branches[0].steps[0]);
+  assert.equal(trialSpec(flow, skip).branches, undefined);
+  assert.deepEqual(flow, original);
+});
+
 test('workflow catalog validates combinations and every shipped template', () => {
   for (const spec of templates) {
     const steps = spec.steps.map((type, i) =>
@@ -280,12 +327,32 @@ test(
     await send(paused + '/start', {});
     await send(paused + '/start', {}, 409);
     await send(paused, {}, 409, 'DELETE');
+    const temporaryModel = (
+      await send(
+        '/models',
+        {
+          name: 'Queue test',
+          type: 'image',
+          provider: 'local',
+          baseUrl,
+          model: 'test',
+          capabilities: ['edit_prompt'],
+        },
+        201,
+      )
+    ).model;
+    const changed = await draft({ ...ai, modelId: temporaryModel.id });
     const queued = await draft(local);
     const removed = await draft(local);
     assert.equal((await send(queued + '/start', {})).position, 1);
     assert.equal((await send(removed + '/start', {})).position, 2);
     await send(queued, {}, 409, 'DELETE');
+    await send(queued + '/project', { index: 'all', name: '排队中' }, 409);
     assert.equal((await send(removed + '/cancel', {})).status, 'canceled');
+    assert.equal((await send(changed + '/start', {})).position, 2);
+    const afterChanged = await draft(local);
+    assert.equal((await send(afterChanged + '/start', {})).position, 3);
+    await send('/models/' + temporaryModel.id, {}, 200, 'DELETE');
     await send(paused + '/pause', {});
     release();
     const waitState = async (status) => {
@@ -299,6 +366,13 @@ test(
     assert.equal((await waitState('paused')).items[0].files.length, 2);
     for (let n = 0; n < 100 && (await send(queued)).status !== 'completed'; n++) await sleep(25);
     assert.equal((await send(queued)).status, 'completed');
+    for (let n = 0; n < 100 && (await send(afterChanged)).status !== 'completed'; n++) await sleep(25);
+    assert.equal((await send(afterChanged)).status, 'completed');
+    const blocked = await send(changed);
+    assert.equal(blocked.status, 'interrupted');
+    assert.equal(blocked.error, 'workflow.image');
+    assert.equal((await send('/workflow-runs')).runs.find((r) => r.id === blocked.id).error, 'workflow.image');
+    assert.equal(blocked.items[0].files.length, 1);
     block = new Promise((resolve) => {
       release = resolve;
     });
@@ -396,11 +470,30 @@ test(
     assert.equal(pack.items[4].values.商品, '芒果');
     assert.equal(readZip(await binary(group + '/zip')).size, 8);
     assert.notDeepEqual(await binary(group + '/files/1/3/jpeg'), await binary(group + '/files/4/3/jpeg'));
+    const branchFailure = await draft(multi, 0);
+    await send(branchFailure + '/inputs', { ...fromHistory, values: { 商品: '樱桃' } });
+    failAt = calls + 1;
+    const failed = await finish(branchFailure, 'partial');
+    assert.equal(failed.items[1].error, 'workflow.prefix');
+    assert.equal(failed.items[2].status, 'done');
+    await send(branchFailure + '/retry', { index: 1 }, 409);
+    const recovered = await finish(branchFailure, 'completed', 'retry');
+    assert.equal(calls, failAt + 1);
+    assert.equal(recovered.completed, 3);
     const placed = await send(group + '/project', { index: 'all', name: '套图' });
     assert.equal(placed.count, 6);
     await send(group + '/project', { index: 9, projectId: placed.projectId }, 400);
     await send(group + '/project', { index: 1, projectId: placed.projectId });
     assert.equal((await send('/projects')).projects[0].versionCount, 7);
+    const projectRoute = '/projects/' + placed.projectId;
+    const project = await send(projectRoute);
+    const vectorVersion = project.versions.find((v) => v.operation === 'vectorize');
+    const projectSvg = projectRoute + '/vectors/' + vectorVersion.selectedImageId;
+    const originalSvg = await binary(group + '/files/2/1/svg');
+    const originalCover = project.project.currentImageId;
+    await send(group, {}, 200, 'DELETE');
+    assert.deepEqual(await binary(projectSvg), originalSvg);
+    assert.equal((await send(projectRoute)).project.currentImageId, originalCover);
     const sheet = createZip([{ name: 'xl/worksheets/sheet1.xml', data: Buffer.from('<worksheet/>') }]);
     assert.equal(
       (await send('/workflows/sheet', { data: sheet.toString('base64') })).sheets['xl/worksheets/sheet1.xml'],
@@ -436,6 +529,7 @@ test(
     assert.equal(child.exitCode, 75);
     await boot();
     assert.deepEqual(await binary(vector + '/files/0/2/svg'), svg);
+    assert.deepEqual(await binary(projectSvg), originalSvg);
     assert.equal((await send(outfit)).referenceName, shared.name);
     assert.deepEqual(await binary(outfit + '/files/reference/0/png'), red);
     transparent = false;

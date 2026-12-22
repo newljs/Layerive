@@ -4,7 +4,7 @@ import { Icon } from '../Icon';
 import { useLanguage } from '../i18n';
 import type { WorkflowRun as Run } from '../types';
 import { Notice, Sequence } from './Editor';
-import { pathFor, substitute } from '../../server/workflows/catalog.mjs';
+import { blockedByMain, pathFor, substitute } from '../../server/workflows/catalog.mjs';
 import { ProjectSave } from './ProjectSave';
 import { ImageStage } from './ImageStage';
 
@@ -36,7 +36,7 @@ export function Results({
   select: (index: number) => void;
   attempts: string[];
   switchAttempt: (id: string) => void;
-  adjust?: () => void;
+  adjust?: (index: number) => void;
   run: Run;
   busy: boolean;
   act: (action: string, index?: number) => void;
@@ -60,6 +60,7 @@ export function Results({
   });
   const index = visible.includes(selected) ? selected : visible[0];
   const item = run.items[index];
+  const blocked = blockedByMain(run, index);
   const route = pathFor(flow, item?.branch);
   const steps = item?.values ? substitute(route.steps, item.values) : route.steps;
   const label = (n: number) =>
@@ -112,6 +113,11 @@ export function Results({
               </p>
             )}
             {run.position && <p>{t('wf.position', { n: run.position })}</p>}
+            {run.error && (
+              <p className="wf-warning" role="alert">
+                {tf('err.' + run.error, t('err.workflow.failed'))}
+              </p>
+            )}
             {flow.branches && <strong>{branchName(item?.branch)}</strong>}
             <Sequence flow={{ ...flow, steps, format: route.format }} detailed />
             {steps.map((s, i) =>
@@ -148,7 +154,9 @@ export function Results({
                   <p className="wf-warning">
                     {item.error === 'fusion.notApplicable'
                       ? t('wf.outfitRejected')
-                      : tf('err.' + item.error, t('err.workflow.failed'))}
+                      : item.error === 'workflow.prefix' && !blocked
+                        ? t('wf.prefixReady')
+                        : tf('err.' + item.error, t('err.workflow.failed'))}
                   </p>
                 )}
                 {retry &&
@@ -162,7 +170,19 @@ export function Results({
                       {t('wf.againFrom')}
                     </button>
                   )}
-                {retry && item.status === 'failed' && (
+                {retry && item.status === 'failed' && blocked && (
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setFilter('all');
+                      select(index - item.branch!);
+                    }}
+                  >
+                    {t('wf.openMain')}
+                  </button>
+                )}
+                {retry && item.status === 'failed' && !blocked && (
                   <button className="button secondary" disabled={busy} onClick={() => act('retry', index)}>
                     {t('wf.retry')}
                   </button>
@@ -259,7 +279,7 @@ export function Results({
                     <button
                       disabled={busy}
                       className={status === 'completed' ? 'button primary' : 'button secondary'}
-                      onClick={adjust}
+                      onClick={() => adjust(index ?? selected)}
                     >
                       <Icon name="sliders" />
                       {t('wf.adjust')}

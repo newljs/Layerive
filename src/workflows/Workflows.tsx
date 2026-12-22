@@ -62,7 +62,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   const [customized, setCustomized] = useState(false);
   const [result, setResult] = useState<Run>();
   const [attempts, setAttempts] = useState<string[]>([]);
-  const editingRun = useRef<string>('');
+  const editingRun = useRef({ id: '', branch: 0 });
   const [selected, setSelected] = useState(0);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -465,6 +465,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
             )}
             <div className="wf-flex">
               <strong>{r.flow.name}</strong>
+              {r.error && <p className="wf-warning">{tf('err.' + r.error, t('err.workflow.failed'))}</p>}
               <p>
                 {new Date(r.updatedAt).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US')} ·{' '}
                 {r.flow.format.toUpperCase()}
@@ -702,9 +703,11 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                 ? async () => {
                     if (customized && !(await canLeave(false))) return;
                     execute(async () => {
-                      const restored = await api.get(editingRun.current);
+                      const restored = await api.get(editingRun.current.id);
                       setResult(restored);
-                      setSelected(selected * (1 + (restored.flow.branches?.length || 0)));
+                      setSelected(
+                        selected * (1 + (restored.flow.branches?.length || 0)) + editingRun.current.branch,
+                      );
                       setCustomized(false);
                     });
                   }
@@ -737,9 +740,9 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
             switchAttempt={(id) => execute(async () => show(await api.get(id)))}
             adjust={
               page === 'upload'
-                ? () => {
-                    editingRun.current = result.id;
-                    setSelected(Math.floor(selected / (1 + (result.flow.branches?.length || 0))));
+                ? (current) => {
+                    editingRun.current = { id: result.id, branch: result.items[current]?.branch ?? 0 };
+                    setSelected(Math.floor(current / (1 + (result.flow.branches?.length || 0))));
                     setRows(
                       new Map(
                         files.map((f, i) => [
