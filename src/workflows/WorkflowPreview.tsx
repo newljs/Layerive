@@ -4,6 +4,7 @@ import { workflowApi } from '../api';
 import { Icon } from '../Icon';
 import { translate, useLanguage, type Language } from '../i18n';
 import type { WorkflowStep, WorkflowSummary } from '../types';
+import { PosterArt } from './PosterArt';
 import { WorkflowSymbol } from './WorkflowSymbol';
 
 type Example =
@@ -145,7 +146,11 @@ export function WorkflowPreview({
         <span>{resizing ? '1600 px' : t('wf.source')}</span>
       </div>
       <div>
-        <img src={pair.after} alt="" loading="lazy" onError={fail} />
+        {!actual && steps[0].layout ? (
+          <PosterArt layout={steps[0].layout} product={pair.before} />
+        ) : (
+          <img src={pair.after} alt="" loading="lazy" onError={fail} />
+        )}
         {example === 'editable' && <i aria-hidden="true" />}
         {!!outputs?.length && !actual && (
           <div className="wf-output-list">

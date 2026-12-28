@@ -1,6 +1,33 @@
 import type { Kind as WorkflowKind } from '../server/workflows/catalog.mjs';
 
-export type WorkflowStep = { type: WorkflowKind; value: string; headline?: string; subtitle?: string; instruction?: string };
+export type PosterBox = { x: number; y: number; w: number; h: number; hidden?: boolean; locked?: boolean };
+export type PosterText = PosterBox & {
+  font?: 'sans' | 'serif' | 'monospace';
+  fontSize?: number;
+  tracking?: number;
+  text: string;
+  color: string;
+  bold: boolean;
+  align: 'left' | 'center' | 'right';
+};
+export type PosterLayout = {
+  order?: number[];
+  width: number;
+  height: number;
+  background?: { id: string; size: number };
+  color: string;
+  photo: PosterBox;
+  fit: 'contain' | 'cover';
+  texts: PosterText[];
+};
+export type WorkflowStep = {
+  type: WorkflowKind;
+  value: string;
+  headline?: string;
+  subtitle?: string;
+  instruction?: string;
+  layout?: PosterLayout;
+};
 export type WorkflowBranch = { name: string; from: number; steps: WorkflowStep[]; format: string };
 export type Workflow = {
   branches?: WorkflowBranch[];
@@ -24,6 +51,14 @@ export type WorkflowSummary = {
   pausing: boolean;
   count: number;
   completed: number;
+};
+export type WorkflowListing = {
+  runs: WorkflowSummary[];
+  counts: Record<string, number>;
+  previews?: WorkflowSummary[];
+  page?: number;
+  pages?: number;
+  total?: number;
 };
 export type WorkflowRun = WorkflowSummary & {
   referenceName?: string;

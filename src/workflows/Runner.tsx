@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { PosterInput } from './PosterEditor';
 import { Variables, type Rows } from './Variables';
 import { Branches, usePreflight } from './Branches';
 import {
@@ -181,17 +182,19 @@ export function Upload({
             {!allSteps(flow).some((s) => usesModel(s.type)) && <Notice flow={flow} />}
             {flow.steps.some((s) => s.type === 'remove') && <p>{t('wf.cutoutNote')}</p>}
             <fieldset className="wf-parameters" disabled={busy}>
-              {flow.steps.map((step, i) => (
-                <StepFields
-                  key={i}
-                  step={step}
-                  lockMode={!!reference || !!files.length}
-                  onChange={(next) =>
-                    change({ ...flow, steps: flow.steps.map((s, n) => (n === i ? next : s)) })
-                  }
-                />
-              ))}
-              <Branches flow={flow} change={change} />
+              <PosterInput.Provider value={{ file: current, values: rows.get(current) }}>
+                {flow.steps.map((step, i) => (
+                  <StepFields
+                    key={i}
+                    step={step}
+                    lockMode={!!reference || !!files.length}
+                    onChange={(next) =>
+                      change({ ...flow, steps: flow.steps.map((s, n) => (n === i ? next : s)) })
+                    }
+                  />
+                ))}
+                <Branches flow={flow} change={change} />
+              </PosterInput.Provider>
               {keys.length > 0 && (
                 <Variables {...{ files, rows, keys, selected, execute }} change={changeRows} />
               )}

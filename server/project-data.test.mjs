@@ -72,6 +72,36 @@ test('project import validates archive paths and remaps self-contained data', { 
   assert.equal(imported.project.draft.inputImageId, imported.images[0].id);
   assert.notEqual(imported.project.draft.inputImageId, exportedId);
 
+  await t.test('thumbnails handle alpha, EXIF, parallel requests and smaller originals', async () => {
+    const project = await post('/projects', { name: 'Thumbs' }, 201);
+    const id = project.project.id;
+    for (const format of ['png', 'jpeg', 'webp']) {
+      const image = sharp({ create: { width: 320, height: 160, channels: 4, background: '#4488ff80' } });
+      if (format === 'jpeg') image.withMetadata({ orientation: 6 });
+      const bytes = await image.toFormat(format).toBuffer();
+      const data = await post('/projects/' + id + '/images', {
+        data: bytes.toString('base64'), mimeType: 'image/' + format,
+      }, 201);
+      const url = base + data.images.find((i) => i.id === data.project.currentImageId).url;
+      const get = async (suffix) => {
+        const res = await fetch(url + suffix);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('content-type'), 'image/' + format);
+        return Buffer.from(await res.arrayBuffer());
+      };
+      const results = await Promise.all(Array.from({ length: 6 }, () => get('?w=80')));
+      const meta = await sharp(results[0]).metadata();
+      assert.equal(meta.format, format);
+      assert.equal(meta.width, 80);
+      assert.equal(meta.height, format === 'jpeg' ? 160 : 40);
+      if (format !== 'jpeg') assert.equal(meta.hasAlpha, true);
+      for (const thumb of results) assert.deepEqual(thumb, results[0]);
+      assert.deepEqual(await get('?w=80'), results[0]);
+      assert.deepEqual(await get('?w=640'), bytes);
+      assert.deepEqual(await get(''), bytes);
+    }
+  });
+
   await t.test('SVG versions survive copy, archive round-trip and backup without a model', async () => {
     const project = '/projects/' + imported.project.id;
     const options = { imageId: imported.images[0].id, mode: 'art', quality: 'standard', detail: 7, smooth: 4 };

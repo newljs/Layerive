@@ -35,7 +35,7 @@ export function Choices({
   const colors: Record<string, string> = { white: '#fff', gray: '#eee', black: '#191919' };
   return (
     <div className="wf-choices" role="group" aria-label={t(`wf.node.${type}`)}>
-      <strong>{t(`wf.node.${type}`)}</strong>
+      <strong>{type === 'poster' ? t('wf.presetColors') : t(`wf.node.${type}`)}</strong>
       <div>
         {Object.keys(choices).map((key) => {
           const theme = posterThemes[key];

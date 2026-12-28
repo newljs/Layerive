@@ -265,6 +265,47 @@ test(
     assert.equal(trial.completed, 1);
     assert.deepEqual(trial.preview, { index: 0, step: 3, ext: 'webp' });
     assert.deepEqual((await send('/workflow-runs')).runs[0].preview, trial.preview);
+    await t.test('history pages search all summaries and retain older template previews', async () => {
+      const template = await send('/workflows', local, 201);
+      const drafts = [];
+      for (let n = 0; n < 31; n++) {
+        drafts.push(await send('/workflow-runs', { ...local, name: 'Listing ' + n }, 201));
+      }
+      const library = await send('/workflow-runs?view=library');
+      assert.equal(library.runs.length, 3);
+      assert.deepEqual(library.previews.map((r) => r.id), [trial.id]);
+      const first = await send('/workflow-runs?page=1');
+      const last = await send('/workflow-runs?page=2');
+      const pageUrl = base + '/workflow-runs?page=1';
+      const response = await fetch(pageUrl);
+      const tag = response.headers.get('etag');
+      assert.ok(tag);
+      await response.json();
+      const conditional = async (url) => {
+        const result = await fetch(url, { headers: { 'If-None-Match': tag } });
+        await result.arrayBuffer();
+        return result.status;
+      };
+      assert.equal(await conditional(pageUrl), 304);
+      assert.equal(await conditional(pageUrl + '&status=trial'), 200);
+      assert.equal(first.counts.all, 32);
+      assert.equal(first.counts.draft, 31);
+      assert.equal(first.runs.length, 30);
+      assert.equal(last.runs.length, 2);
+      assert.equal(new Set([...first.runs, ...last.runs].map((r) => r.id)).size, 32);
+      assert.equal(last.runs.at(-1).items, undefined);
+      const search = await send('/workflow-runs?page=99&q=listing&status=draft');
+      assert.equal(search.page, 2);
+      assert.equal(search.total, 31);
+      assert.equal(search.runs.length, 1);
+      const localized = await send('/workflow-runs?page=1&q=试跑&label.trial=试跑');
+      assert.deepEqual(localized.runs.map((r) => r.id), [trial.id]);
+      for (const row of drafts) await send('/workflow-runs/' + row.id, {}, 200, 'DELETE');
+      assert.equal(await conditional(pageUrl), 200);
+      assert.equal((await send('/workflow-runs?page=2')).page, 1);
+      await send('/workflows/' + template.id, {}, 200, 'DELETE');
+      assert.deepEqual((await send('/workflow-runs?view=library')).previews, []);
+    });
     assert.equal((await sharp(await binary(batch + '/files/0/3/webp?thumb')).metadata()).format, 'webp');
     assert.equal(trial.items[1].status, 'waiting');
     assert.equal(trial.flow.name, local.name);
@@ -281,6 +322,104 @@ test(
     const poster = await sharp(saleBytes).metadata();
     assert.deepEqual([poster.width, poster.height, poster.format], [1200, 1600, 'jpeg']);
     await send(sale + '/inputs', { ...input, role: 'reference' }, 400);
+    // Custom posters preserve the uploaded orientation, box geometry, alpha and per-row text.
+    const backdrop = await sharp({ create: { width: 300, height: 180, channels: 3, background: '#ffcc00' } })
+      .png()
+      .toBuffer();
+    const upload = await send('/workflows/poster-backgrounds', { data: backdrop.toString('base64') }, 201);
+    const bgUrl = '/workflows/poster-backgrounds/' + upload.background.id;
+    assert.deepEqual([upload.width, upload.height], [300, 180]);
+    const bgBytes = await binary(bgUrl);
+    assert.equal(bgBytes.length, upload.background.size);
+    await send('/workflows/poster-backgrounds', { data: 'bad' }, 400);
+    const layout = {
+      ...upload,
+      color: '#ffffff',
+      fit: 'contain',
+      photo: { x: 170, y: 30, w: 120, h: 120 },
+      texts: [],
+    };
+    const custom = (layout) => ({
+      ...local,
+      format: 'png',
+      steps: [{ type: 'poster', value: 'custom', layout }],
+    });
+    const plain = await preview(custom(layout), { data: square.toString('base64') });
+    const pixel = async (bytes, left, top) => [
+      ...(await sharp(bytes).extract({ left, top, width: 1, height: 1 }).removeAlpha().raw().toBuffer()),
+    ];
+    assert.deepEqual(await pixel(plain, 175, 35), [255, 204, 0]);
+    assert.deepEqual(await pixel(plain, 220, 90), [51, 85, 119]);
+    const solid = await preview(custom({ ...layout, background: undefined, fit: 'cover' }));
+    assert.deepEqual(await pixel(solid, 5, 5), [255, 255, 255]);
+    const caption = {
+      text: '{{价格}}',
+      x: 6,
+      y: 70,
+      w: 150,
+      h: 44,
+      align: 'left',
+      color: '#001122',
+      bold: true,
+    };
+    const captionFlow = (text) => custom({ ...layout, texts: [{ ...caption, text }] });
+    for (const patch of [
+      { width: 8193 },
+      { height: 0 },
+      { background: { ...upload.background, id: '../bad' } },
+      { background: { ...upload.background, size: 1 } },
+      { photo: { ...layout.photo, x: 200 } },
+      { fit: 'fill' },
+      { texts: [{ ...caption, color: 'var(--bad)' }] },
+      { order: [] },
+      { order: [0, 0], texts: [caption] },
+      { order: [0, 2], texts: [caption] },
+      { photo: { ...layout.photo, locked: 1 } },
+      { texts: [{ ...caption, hidden: 'false' }] },
+      { texts: [{ ...caption, font: 'file:///font' }] },
+      { texts: [{ ...caption, fontSize: 513 }] },
+      { texts: [{ ...caption, tracking: -1 }] },
+      { texts: Array(9).fill(caption) },
+    ]) {
+      await send('/workflows', custom({ ...layout, ...patch }), 400);
+    }
+    await t.test('poster stacking, fonts, hidden variables and locks survive save and local rendering', async () => {
+      const label = {
+        ...caption, ...layout.photo, text: 'ABC', font: 'serif', tracking: 12,
+        fontSize: 18, locked: true, align: 'center',
+      };
+      const layered = { ...layout, texts: [label, { ...caption, hidden: true }], order: [0, 2, 1] };
+      const front = await preview(custom(layered));
+      const back = await preview(custom({ ...layered, order: [1, 0, 2] }));
+      assert.deepEqual(back, await preview(custom(layout)));
+      assert.notDeepEqual(front, back);
+      for (const style of [{ tracking: 0 }, { fontSize: 30 }, { font: 'monospace' }]) {
+        const changed = custom({ ...layout, texts: [{ ...label, ...style }] });
+        assert.notDeepEqual(await preview(changed), front);
+      }
+      const hidden = await preview(custom({
+        ...layout, photo: { ...layout.photo, hidden: true }, texts: [{ ...caption, hidden: true }],
+      }));
+      assert.deepEqual(await pixel(hidden, 220, 90), [255, 204, 0]);
+      const template = await send('/workflows', custom(layered), 201);
+      assert.deepEqual(template.steps[0].layout, layered);
+      const record = await draft(template);
+      await finish(record);
+      assert.deepEqual(await binary(record + '/files/0/2/png'), front);
+      await send('/workflows/' + template.id, {}, 200, 'DELETE');
+    });
+    const design = await send('/workflows', captionFlow('{{价格}}'), 201);
+    const posters = await draft(design, 0);
+    await send('/workflows/' + design.id, {}, 200, 'DELETE');
+    await send(posters + '/inputs', input, 400);
+    await send(posters + '/inputs', { ...input, values: { 价格: 'x'.repeat(101) } }, 400);
+    for (const price of ['<9&8>', '123'])
+      await send(posters + '/inputs', { ...input, values: { 价格: price } });
+    assert.equal((await finish(posters)).completed, 2);
+    const composed = await binary(posters + '/files/0/2/png');
+    assert.deepEqual(composed, await preview(captionFlow('<9&8>')));
+    assert.notDeepEqual(composed, await binary(posters + '/files/1/2/png'));
+    assert.deepEqual(await pixel(composed, 220, 90), [51, 85, 119]);
     const ai = { ...local, steps: [step('prompt', 'fix'), step('enhance')] };
     await send('/workflow-runs', ai, 400);
     const baseUrl = 'http://127.0.0.1:' + provider.address().port + '/v1';
@@ -352,6 +491,10 @@ test(
     assert.equal((await send(changed + '/start', {})).position, 2);
     const afterChanged = await draft(local);
     assert.equal((await send(afterChanged + '/start', {})).position, 3);
+    const listing = await send('/workflow-runs?page=1');
+    assert.equal(listing.runs[0].status, 'running');
+    assert.deepEqual(listing.runs.slice(1, 4).map((r) => r.position), [1, 2, 3]);
+    assert.equal(listing.counts.queued, 3);
     await send('/models/' + temporaryModel.id, {}, 200, 'DELETE');
     await send(paused + '/pause', {});
     release();
@@ -501,6 +644,7 @@ test(
     );
     const backup = await binary('/backup');
     const entries = readZip(backup);
+    assert.deepEqual(entries.get('data/workflows/posters/' + upload.background.id), bgBytes);
     const reference = [...entries].find(
       ([name, bytes]) => name.startsWith('data/workflows/') && bytes.equals(red),
     );
@@ -528,6 +672,8 @@ test(
     if (child.exitCode === null) await once(child, 'exit');
     assert.equal(child.exitCode, 75);
     await boot();
+    assert.deepEqual(await binary(bgUrl), bgBytes);
+    assert.deepEqual(await preview(captionFlow('<9&8>')), composed);
     assert.deepEqual(await binary(vector + '/files/0/2/svg'), svg);
     assert.deepEqual(await binary(projectSvg), originalSvg);
     assert.equal((await send(outfit)).referenceName, shared.name);
@@ -549,6 +695,9 @@ test(
     release();
     await boot();
     assert.equal((await send(pendingRestart)).status, 'interrupted');
+    assert.ok((await send('/workflow-runs?page=1&status=interrupted')).runs.some(
+      (r) => pendingRestart === '/workflow-runs/' + r.id,
+    ));
     await finish(pendingRestart, 'completed', 'resume');
     const state = await send(interrupted);
     assert.equal(state.status, 'interrupted');

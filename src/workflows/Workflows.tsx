@@ -14,7 +14,7 @@ import { Editor, Sequence } from './Editor';
 import { Upload } from './Runner';
 import { Results, Status } from './Results';
 import { workflowApi as api } from '../api';
-import type { Workflow as Flow, WorkflowRun as Run, WorkflowSummary as Summary } from '../types';
+import type { Workflow as Flow, WorkflowRun as Run, WorkflowSummary as Summary, WorkflowListing } from '../types';
 import { emptyFlow, makeStep, usesModel } from './catalog';
 import './workflows.css';
 import './stage.css';
@@ -28,6 +28,7 @@ function readStars(): string[] {
     return [];
   }
 }
+const statuses = ['all', 'running', 'queued', 'trial', 'draft', 'paused', 'interrupted', 'partial', 'canceled', 'completed'];
 const pending = (r?: Summary) => r?.status === 'running' || r?.status === 'queued';
 
 type Props = {
@@ -46,7 +47,12 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   const confirm = useConfirm();
   const [page, setPage] = useState<Page>('library');
   const [flows, setFlows] = useState<Flow[]>([]);
-  const [history, setHistory] = useState<Summary[]>([]);
+  const [listing, setListing] = useState<WorkflowListing & { key?: string }>({ runs: [], counts: {} });
+  const [failedRequest, setFailedRequest] = useState('');
+  const [recordPage, setRecordPage] = useState(1);
+  const [revision, refreshListing] = useState(0);
+  const { counts, runs: history, pages = 1 } = listing;
+  const hasPending = !!(counts.running || counts.queued);
   const [query, search] = useState('');
   const [category, setCategory] = useState<'all' | 'mine' | 'shop' | 'builtin' | 'favorites'>('all');
   const [stars, star] = useState(readStars);
@@ -89,29 +95,47 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   useEffect(() => {
     if (!index || busy) return;
     let stopped = false;
+    api.flows().then(({ flows }) => {
+      if (!stopped) setFlows(flows);
+    }).catch((err) => { if (!stopped) error(err); });
+    return () => { stopped = true; };
+  }, [index, busy, error]);
+  const statusLabel = (s: string) => tf('wf.' + (s === 'trial' ? 'sample' : s), s);
+  const params = new URLSearchParams({ page: String(recordPage), status: recordStatus, q: recordQuery });
+  if (recordQuery.trim()) for (const s of statuses) params.set('label.' + s, statusLabel(s));
+  const requestKey = page === 'library' ? 'view=library' : params.toString();
+  useEffect(() => {
+    if (!index || busy) return;
+    const controller = new AbortController();
     let timer: number;
+    let tag: string | undefined;
+    setFailedRequest('');
     const refresh = async () => {
       try {
-        const { runs } = await api.history();
-        if (stopped) return;
-        setHistory(runs);
-        if (runs.some(pending)) timer = window.setTimeout(refresh, 2500);
+        const update = await api.history(requestKey, controller.signal, tag);
+        if (controller.signal.aborted) return;
+        if (update) {
+          tag = update.tag;
+          const { data } = update;
+          setListing({ ...data, key: requestKey });
+          if (data.page) setRecordPage(data.page);
+          if (!data.counts.running && !data.counts.queued) return;
+        }
+        timer = window.setTimeout(refresh, 2500);
       } catch (err) {
-        if (!stopped) error(err);
+        if (!controller.signal.aborted) {
+          setFailedRequest(requestKey);
+          error(err);
+        }
       }
     };
-    api
-      .flows()
-      .then((data) => {
-        if (!stopped) setFlows(data.flows);
-      })
-      .catch(error);
-    void refresh();
+    if (page === 'history' && recordQuery) timer = window.setTimeout(refresh, 180);
+    else void refresh();
     return () => {
-      stopped = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [index, busy, error]);
+  }, [index, page, busy, error, requestKey, revision]);
   useEffect(() => {
     if ((page !== 'detail' && page !== 'upload') || busy || !result || !pending(result)) return;
     let stopped = false;
@@ -248,7 +272,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
         },
       })
     ) {
-      if (isRun) setHistory((old) => old.filter((r) => r.id !== id));
+      if (isRun) refreshListing((n) => n + 1);
       else setFlows((old) => old.filter((f) => f.id !== id));
     }
   };
@@ -301,13 +325,13 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
   };
   const latest = useMemo(() => {
     const runs = new Map<string, Summary>();
-    for (const run of history) {
+    for (const run of listing.previews || []) {
       if (!run.preview) continue;
       const key = signature(run.flow);
       if (!runs.has(key)) runs.set(key, run);
     }
     return runs;
-  }, [history]);
+  }, [listing.previews]);
   const keyFor = (f: Card) => f.id || 'template-' + f.template;
   const isStar = (f: Card) => stars.includes(keyFor(f));
   const matches = (f: Card) =>
@@ -330,14 +354,10 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
       items: items.filter(matches).sort((a, b) => Number(isStar(b)) - Number(isStar(a))),
     }))
     .filter(({ items }) => items.length > 0);
-  const recordsVisible = history.filter(
-    (run) =>
-      (recordStatus === 'all' || recordStatus === run.status) &&
-      [run.flow.name, run.flow.format, tf('wf.' + (run.status === 'trial' ? 'sample' : run.status), run.status)]
-        .join(' ')
-        .toLowerCase()
-        .includes(recordQuery.trim().toLowerCase()),
-  );
+  const goToPage = (n: number) => {
+    setRecordPage(n);
+    void window.scrollTo(0, 0);
+  };
   const resetFilters = () => {
     setCategory('all');
     setLocalOnly(false);
@@ -530,7 +550,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                   >
                     <Icon name={tab === 'library' ? 'grid' : 'logs'} size={17} />
                     {t(`wf.${tab}`)}
-                    {tab === 'history' && history.some(pending) && <i aria-label={t('wf.running')} />}
+                    {tab === 'history' && hasPending && <i aria-label={t('wf.running')} />}
                   </button>
                 ))}
               </div>
@@ -567,23 +587,11 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                   <select
                     aria-label={t('wf.history')}
                     value={recordStatus}
-                    onChange={(e) => filterStatus(e.target.value)}
+                    onChange={(e) => { filterStatus(e.target.value); setRecordPage(1); }}
                   >
-                    {[
-                      'all',
-                      'running',
-                      'queued',
-                      'trial',
-                      'draft',
-                      'paused',
-                      'interrupted',
-                      'partial',
-                      'canceled',
-                      'completed',
-                    ].map((s) => (
+                    {statuses.map((s) => (
                       <option key={s} value={s}>
-                        {tf('wf.' + (s === 'trial' ? 'sample' : s), s)} ·{' '}
-                        {s === 'all' ? history.length : history.filter((r) => r.status === s).length}
+                        {statusLabel(s)} · {counts[s] || 0}
                       </option>
                     ))}
                   </select>
@@ -616,9 +624,13 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                   placeholder={t(page === 'library' ? 'wf.search' : 'wf.recordSearch')}
                   aria-label={t(page === 'library' ? 'wf.search' : 'wf.recordSearch')}
                   value={page === 'library' ? query : recordQuery}
-                  onChange={(e) =>
-                    page === 'library' ? search(e.target.value) : searchRecords(e.target.value)
-                  }
+                  onChange={(e) => {
+                    if (page === 'library') search(e.target.value);
+                    else {
+                      searchRecords(e.target.value);
+                      setRecordPage(1);
+                    }
+                  }}
                 />
               </label>
               {page === 'library' && (
@@ -638,24 +650,44 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
                     <button onClick={resetFilters}>{t('wf.reset')}</button>
                   </div>
                 )}
-                {!!history.length && category === 'all' && !localOnly && !query && (
+                {listing.key === requestKey && !!history.length && category === 'all' && !localOnly && !query && (
                   <section className="wf-section">
                     <h2>{t('wf.recent')}</h2>
                     {records(history.slice(0, 3))}
                   </section>
                 )}
               </>
-            ) : recordsVisible.length ? (
-              records(recordsVisible)
+            ) : failedRequest === requestKey ? (
+              <div className="wf-empty">
+                <button onClick={() => refreshListing((n) => n + 1)}>{t('wf.reloadHistory')}</button>
+              </div>
+            ) : listing.key !== requestKey ? (
+              <div className="wf-empty" role="status">{t('wf.sampleLoading')}</div>
+            ) : history.length ? (
+              <>
+                {records(history)}
+                {pages > 1 && (
+                  <nav className="wf-row wf-pagination" aria-label={t('wf.history')}>
+                    <button disabled={busy || recordPage <= 1} onClick={() => goToPage(recordPage - 1)}>
+                      {t('wf.previousPage')}
+                    </button>
+                    <span aria-live="polite">{t('wf.pageCount', { page: recordPage, pages, total: listing.total || 0 })}</span>
+                    <button disabled={busy || recordPage >= pages} onClick={() => goToPage(recordPage + 1)}>
+                      {t('wf.nextPage')}
+                    </button>
+                  </nav>
+                )}
+              </>
             ) : (
               <div className="wf-empty">
                 <Icon name="logs" />
-                <p>{t(history.length ? 'wf.noMatch' : 'wf.empty')}</p>
+                <p>{t(counts.all ? 'wf.noMatch' : 'wf.empty')}</p>
                 {(recordQuery || recordStatus !== 'all') && (
                   <button
                     onClick={() => {
                       searchRecords('');
                       filterStatus('all');
+                      setRecordPage(1);
                     }}
                   >
                     {t('wf.reset')}
@@ -691,7 +723,7 @@ export default function Workflows({ leaveGuard, models, onHome, notify }: Props)
         {page === 'upload' && !result && (
           <Upload
             {...{ flow, models, files, reference, busy, execute, show, error, rows }}
-            queued={history.some(pending)}
+            queued={hasPending}
             changeRows={(next) => {
               setRows(next);
               setCustomized(true);

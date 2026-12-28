@@ -4,6 +4,7 @@
 import type { CSSProperties } from 'react';
 
 export type IconName =
+  | 'undo' | 'redo' | 'lock' | 'unlock' | 'snap' | 'type'
   | 'vector' | 'grid' | 'list' | 'models' | 'data' | 'settings' | 'search' | 'plus' | 'minus'
   | 'close' | 'star' | 'starFilled' | 'duplicate' | 'export' | 'image' | 'branch'
   | 'tree' | 'up' | 'down' | 'left' | 'sparkle' | 'box' | 'edit' | 'download' | 'gallery' | 'extract'
@@ -11,6 +12,12 @@ export type IconName =
   | 'layers' | 'shirt' | 'pose' | 'users' | 'check' | 'gem' | 'home' | 'grip';
 
 const paths: Record<IconName, React.ReactNode> = {
+  undo: <path d="M8 4 3 9l5 5M3 9h12a6 6 0 0 1 0 12h-4" />,
+  redo: <path d="m16 4 5 5-5 5m5-5H9a6 6 0 0 0 0 12h4" />,
+  lock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></>,
+  unlock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0m-5 8v2"/></>,
+  snap: <><path d="M12 2v20"/><rect x="4" y="5" width="16" height="5" rx="1"/><rect x="7" y="14" width="10" height="5" rx="1"/></>,
+  type: <path d="M4 8V4h16v4M12 4v16M8 20h8" />,
   vector: <><rect x="2" y="14" width="4" height="4" rx="1"/><rect x="18" y="14" width="4" height="4" rx="1"/><rect x="10" y="5" width="4" height="4" rx="1"/><path d="M4 14Q4 8 10 7m4 0q6 1 6 7M3 7h7m4 0h7"/></>,
   grip: <path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" strokeWidth="3" />,
   home: <><path d="m3 11 9-8 9 8M5 10v11h14V10M9 21v-7h6v7" /></>,

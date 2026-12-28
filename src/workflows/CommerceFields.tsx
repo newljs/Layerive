@@ -1,5 +1,6 @@
 import { useLanguage } from '../i18n';
 import type { WorkflowStep } from '../types';
+import { PosterFields } from './PosterEditor';
 import { Choices } from './Choices';
 import { posterThemes } from '../../server/workflows/catalog.mjs';
 
@@ -17,8 +18,11 @@ export function CommerceFields({ step, onChange, lockMode }: Props) {
   const colors = posterThemes[value];
   return (
     <div className="wf-commerce">
-      <Choices step={step} change={(value) => update({ value })} locked={lockMode && type === 'outfit'} />
-      {type === 'poster' && (
+      {type === 'poster' && <PosterFields step={step} onChange={onChange} />}
+      {!step.layout && (
+        <Choices step={step} change={(value) => update({ value })} locked={lockMode && type === 'outfit'} />
+      )}
+      {type === 'poster' && !step.layout && (
         <>
           <label>
             {t('wf.headline')}

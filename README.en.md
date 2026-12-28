@@ -130,6 +130,8 @@ The demo model works without an API key. Regional editing, fusion and AI recogni
 
 **Edit text** starts with bundled PaddleOCR (PP-OCRv5 Mobile) on your CPU. Local recognition needs no Python, discrete GPU or API key. Click a box to edit its text or clear the replacement field to delete it. You can draw a box even while recognition is running. For complex lettering, choose a vision model and click **AI recognition** to send it the image. Submitting an edit still sends the image and instructions to the selected image editing model and may incur charges.
 
+When every edit has a text box, Layerive saves a PNG with the current image’s pixels preserved outside the edited boxes. Leave room for the new text when drawing a box. Anything outside it will be clipped. If an older recognition result lacks a position for any edited line, Layerive uses the full model output and colors may change.
+
 ## Local tools
 
 Upload or paste an image and select **Local tools** at the left of the canvas toolbar. No model or API key is required. Combine edits across panels, then download the result or save it as a new project version.
@@ -202,7 +204,10 @@ Search **Run history** by name, status or format. Open a run to filter failed im
 
 Open **Workflows → E-commerce**. Choose **Use** to adjust just this batch or **Edit** to save a reusable workflow.
 
-- **Product posters** combine each image with a shared headline (up to 24 characters) and optional subtitle (up to 48). Choose from three palettes. The 1200 × 1600 layout runs locally.
+- **Product posters** run locally. Open **Poster layout → Free layout → Upload poster backdrop**, or start with a solid color. Drag the product and text boxes, resize from the lower right, then choose **Apply layout**. Uploaded artwork stays intact as a single background, so leave room for the product and use a transparent product image.
+  - Layers are listed from front to back. Reorder, lock or hide them, or duplicate text layers. Hidden text needs no variable values. Choose a font family, letter spacing and maximum size. Longer lines shrink to fit.
+  - Hold Alt to bypass snapping or Shift to resize proportionally. Use the arrow keys to nudge, Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z to redo. **Render preview** uses local fonts and renders this step on the original or sample image. Apply the layout to see the workflow preview on the run page.
+  - Add up to eight optional text boxes of 100 characters each. Use `{{Product}}` or `{{Price}}` for values entered per image or imported from Excel or CSV. The three 1200 × 1600 presets still accept a 24-character headline and an optional 48-character subtitle.
 - **Batch virtual try-on** takes one shared model photo and 1–50 garments, or one garment and 1–50 model photos. Use centered single-person photos, a vision model and an editor that accepts two images. Automatic start waits for both inputs. Try one pair before continuing.
 - **Batch cutouts** preserve the original size in transparent PNGs. **White-background photos** produce 1024 × 1024 JPEGs. Both require vision and transparent PNG editing.
 - **Studio product photos** and **Lifestyle product photos** use an image editor to produce 1600 × 1600 images with optional scene instructions. Check designs, colors, branding and packaging text before publishing.

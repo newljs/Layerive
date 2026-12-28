@@ -5,7 +5,7 @@ import { useLanguage } from '../i18n';
 import type { Workflow } from '../types';
 import { emptyFlow, usesModel } from './catalog';
 
-function useFileURL(file?: Blob, thumb = false) {
+export function useFileURL(file?: Blob, thumb = false) {
   const remote = file && workflowApi.sourceURL(file, thumb);
   const [current, setCurrent] = useState<{ file: Blob; url: string }>();
   useEffect(() => {

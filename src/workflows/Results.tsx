@@ -122,7 +122,13 @@ export function Results({
             <Sequence flow={{ ...flow, steps, format: route.format }} detailed />
             {steps.map((s, i) =>
               s.type === 'poster' || s.instruction ? (
-                <p key={i}>{[s.headline, s.subtitle, s.instruction].filter(Boolean).join(' · ')}</p>
+                <p key={i}>
+                  {s.layout
+                    ? [s.layout.width + ' × ' + s.layout.height, ...s.layout.texts.filter((b) => !b.hidden).map((b) => b.text)]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : [s.headline, s.subtitle, s.instruction].filter(Boolean).join(' · ')}
+                </p>
               ) : null,
             )}
             {run.referenceName && (

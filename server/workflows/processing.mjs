@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
+import { posterPath } from './storage.mjs';
 import { poster, productPrompt } from './commerce.mjs';
 import { nodes, allSteps } from './catalog.mjs';
 import { imagePlugins } from '../plugins/index.mjs';
@@ -182,7 +183,10 @@ export async function processStep(file, step, lines, models, signal, services, s
     if (value === 'jpeg') image.flatten({ background: '#ffffff' });
     return { [value]: await image.toFormat(value, { quality: 90 }).toBuffer() };
   }
-  if (type === 'poster') return { png: await poster(image, step) };
+  if (type === 'poster') {
+    const bg = step.layout?.background;
+    return { png: await poster(image, step, bg && (await readFile(posterPath(bg.id)))) };
+  }
   if (type === 'product')
     image.resize(1600, 1600, { fit: 'contain', background: '#ffffff' }).flatten({ background: '#ffffff' });
   if (type === 'resize') image.resize(+value, +value, { fit: 'inside', withoutEnlargement: true });

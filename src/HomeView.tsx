@@ -1,6 +1,6 @@
 import { storageGet, storageSet } from './localPreferences';
 import { useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, thumbUrl } from './api';
 import { Icon } from './Icon';
 import { useConfirm } from './ConfirmDialog';
 import { LanguageToggle, useLanguage, type Language } from './i18n';
@@ -144,7 +144,7 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
                     className={`project-cover ${project.coverUrl ? 'has-image' : `cover-fallback-${index % 4}`}`}
                   >
                     {project.coverUrl
-                      ? <img src={project.coverUrl} alt="" loading="lazy" />
+                      ? <img src={thumbUrl({ url: project.coverUrl }, 640)} alt="" loading="lazy" />
                       : <><div className="cover-orb orb-one" /><div className="cover-orb orb-two" /></>}
                     <span>V{project.versionCount}</span>
                   </div>
@@ -163,7 +163,7 @@ export function HomeView({ projects, loading, onOpen, onCreate, onDelete, onDupl
             {visible.map((project) => (
               <div className="project-row" key={project.id} onDoubleClick={() => onOpen(project.id)}>
                 <button className="project-row-main" onClick={() => onOpen(project.id)}>
-                  {project.coverUrl ? <img className="row-cover" src={project.coverUrl} alt="" /> : <span className="row-cover placeholder"><Icon name="image" size={20} /></span>}
+                  {project.coverUrl ? <img className="row-cover" src={thumbUrl({ url: project.coverUrl }, 160)} alt="" loading="lazy" /> : <span className="row-cover placeholder"><Icon name="image" size={20} /></span>}
                   <span className="row-copy"><strong>{project.name}</strong><small>{project.description || t('home.noDescription')}</small></span>
                 </button>
                 <span>V{project.versionCount}</span>

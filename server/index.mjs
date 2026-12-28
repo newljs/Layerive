@@ -13,7 +13,8 @@ import { renameWithRetry } from './file-ops.mjs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { APP_ROOT, DATA_ROOT, db, ensureProjectDirs, GALLERY_ROOT, imageDto, now, parseJson, PROJECTS_ROOT, projectDto, uid } from './db.mjs';
-import { makeDemoPng, makeThumbnailPng, readImageDimensions } from './png.mjs';
+import { makeDemoPng, readImageDimensions } from './png.mjs';
+import { projectThumbnail } from './thumbnails.mjs';
 import { hasModelCredentials, bearerHeaders, imageApiFormat, isSenseNovaLegacyVisionEndpoint, isSenseNovaTokenChatEndpoint, normalizeBaseUrl, publicModel, readModels, removeModel, reorderModel, SENSENOVA_IMAGE_SIZES, upsertModel, visionApiFormat, visionEndpoint, writeModels } from './models.mjs';
 import { createZip } from './zip.mjs';
 import { body, httpError } from './http-request.mjs';
@@ -388,9 +389,24 @@ function bundle(projectId) {
   const messages = db.prepare('SELECT * FROM messages WHERE project_id = ? ORDER BY created_at').all(projectId).map((row) => ({
     id: row.id, role: row.role, type: row.message_type, content: parseJson(row.content_json), createdAt: row.created_at,
   }));
+  const outputs = new Map();
+  const inputs = new Map();
+  function append(group, versionId, image) {
+    if (!group.has(versionId)) group.set(versionId, []);
+    group.get(versionId).push(image);
+  }
+  for (const image of images) if (image.versionId) append(outputs, image.versionId, image);
+  const links = db.prepare(`
+    SELECT vi.version_id, vi.image_id
+    FROM image_versions v JOIN version_inputs vi ON vi.version_id = v.id
+    WHERE v.project_id = ? AND v.deleted_at IS NULL
+    ORDER BY vi.input_role = 'source' DESC, vi.image_id
+  `).all(projectId);
+  for (const link of links) {
+    const image = imageMap.get(link.image_id);
+    if (image) append(inputs, link.version_id, image);
+  }
   const versions = db.prepare('SELECT * FROM image_versions WHERE project_id = ? AND deleted_at IS NULL ORDER BY version_number DESC').all(projectId).map((row) => {
-    const outputs = images.filter((image) => image.versionId === row.id);
-    const inputRows = db.prepare("SELECT image_id FROM version_inputs WHERE version_id = ? ORDER BY input_role = 'source' DESC").all(row.id);
     return {
       id: row.id,
       number: row.version_number,
@@ -398,8 +414,8 @@ function bundle(projectId) {
       parentVersionId: row.parent_version_id,
       selectedImageId: row.selected_image_id,
       status: row.status,
-      outputs,
-      inputs: inputRows.map((input) => imageMap.get(input.image_id)).filter(Boolean),
+      outputs: outputs.get(row.id) || [],
+      inputs: inputs.get(row.id) || [],
       createdAt: row.created_at,
     };
   });
@@ -2718,24 +2734,15 @@ async function serveFile(req, res, pathname, searchParams) {
   const extension = path.extname(absolute).toLowerCase();
   if (extension === '.svg') return json(res, 404, { error: '请通过项目下载 SVG' });
   const mime = extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg' : extension === '.webp' ? 'image/webp' : 'image/png';
-  let payloadPath = absolute;
-  const width = Math.min(2048, Math.max(0, Number(searchParams.get('w')) || 0));
-  if (width >= 64 && extension === '.png') {
-    try {
-      const projectSegment = relative.split(/[\\/]/)[0];
-      const cachePath = path.join(PROJECTS_ROOT, projectSegment, 'thumbnails', `${path.basename(absolute, '.png')}_w${width}.png`);
-      if (!existsSync(cachePath)) {
-        const thumbnail = makeThumbnailPng(await readFile(absolute), width);
-        if (thumbnail) {
-          mkdirSync(path.dirname(cachePath), { recursive: true });
-          await writeFile(cachePath, thumbnail);
-        }
-      }
-      if (existsSync(cachePath)) payloadPath = cachePath;
-    } catch { /* fall back to the original file */ }
+  let payload;
+  const width = Math.min(2048, Math.floor(Number(searchParams.get('w'))));
+  const parts = path.relative(PROJECTS_ROOT, absolute).split(path.sep);
+  if (width >= 64 && parts.length >= 3 && parts[1] !== 'thumbnails' && ['.png', '.jpg', '.jpeg', '.webp'].includes(extension)) {
+    payload = await projectThumbnail(path.join(PROJECTS_ROOT, parts[0]), absolute, width).catch(() => null);
   }
+  payload ??= await readFile(absolute);
   res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
-  res.end(await readFile(payloadPath));
+  res.end(payload);
 }
 
 async function serveGalleryFile(res, pathname) {

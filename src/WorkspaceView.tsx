@@ -28,6 +28,23 @@ function serializeDraftRecovery(snapshot: Record<string, unknown>) {
   return JSON.stringify(cached);
 }
 
+// The first success selects the new version and cover on the server. Later
+// outputs are already present in progress; retain the user's canvas selection.
+function appendBatchOutputs(bundle: ProjectBundle, progress: BatchEditProgress) {
+  const version = bundle.versions.find((v) => v.id === progress.versionId);
+  if (!version || version.status !== 'generating') return bundle;
+  const known = new Set(version.outputs.map((image) => image.id));
+  const added = progress.items.flatMap(({ image }) =>
+    image && image.versionId === version.id && !known.has(image.id) ? [image] : [],
+  );
+  if (!added.length) return bundle;
+  return {
+    ...bundle,
+    images: [...bundle.images, ...added],
+    versions: bundle.versions.map((v) => v === version ? { ...v, outputs: [...v.outputs, ...added] } : v),
+  };
+}
+
 const BasicTools = lazy(() => import('./basicTools/BasicTools'));
 const VersionTools = lazy(() => import('./versionTools/VersionTools'));
 const VectorDialog = lazy(() => import('./VectorDialog'));
@@ -577,7 +594,6 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
   const initialized = useRef(false);
   const pollTimer = useRef<number | null>(null);
   const pollRevision = useRef(0);
-  const batchProcessed = useRef(0);
   const batchTemplateEditorRef = useRef<HTMLDivElement>(null);
   const localBoxStart = useRef<{ x: number; y: number } | null>(null);
   const removeElementBoxStart = useRef<{ x: number; y: number } | null>(null);
@@ -712,6 +728,7 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
     const revision = pollRevision.current;
     const isCurrent = () => pollRevision.current === revision;
     let inFlight = false;
+    let batchCompleted = 0;
     const plugin = kind.startsWith('plugin:') ? recipesRef.current.find(item => item.id === kind.slice(7)) : Object.values(workspacePlugins).find(item => item.taskKind === kind);
     setActiveTask(current => ({ id: taskId, kind, stage: initialStage ?? (current?.kind === kind && current.id === null ? current.stage : plugin?.requirements.vision ? 'planning' : undefined),
       target: target || (current?.kind === kind && current.id === null ? current.target : undefined) }));
@@ -723,16 +740,20 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
           const progress = await api.getBatchEdit(projectId, taskId);
           if (!isCurrent()) return;
           const batchLabel = progress.textBatch ? tRef.current('ws.batchText') : progress.localEdit ? tRef.current('ws.batchLocal') : tRef.current('ws.batchEdit');
-          const processed = progress.completed + progress.failed;
-          if (processed > batchProcessed.current) {
-            const incremental = await api.getProject(projectId);
-            if (!isCurrent()) return;
-            batchProcessed.current = processed;
-            setBundle(incremental);
-            if (incremental.project.currentImageId) {
-              setCurrentImageId(incremental.project.currentImageId);
-              setInputImageId(incremental.project.currentImageId);
+          if (progress.status === 'generating' && progress.completed > batchCompleted) {
+            // Local edits can add new input links on every successful step.
+            if (!batchCompleted || progress.localEdit) {
+              const incremental = await api.getProject(projectId);
+              if (!isCurrent()) return;
+              setBundle(incremental);
+              if (incremental.project.currentImageId) {
+                setCurrentImageId(incremental.project.currentImageId);
+                setInputImageId(incremental.project.currentImageId);
+              }
+            } else {
+              setBundle((current) => current && appendBatchOutputs(current, progress));
             }
+            batchCompleted = progress.completed;
           }
           setBatchProgress(progress);
           if (progress.status === 'generating') {
@@ -1312,7 +1333,6 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
       });
       setLocalEditMode(false);
       setLocalBatchOpen(false);
-      batchProcessed.current = 0;
       setBatchProgress(null);
       startPolling(result.taskId, 'batch-edit', { imageId: currentImage.id, region: { ...localEditRect } });
       notify(t('ws.localBatchStarted'), 'success');
@@ -1711,7 +1731,6 @@ export function WorkspaceView({ leaveGuard, projectId, models, activeModel, acti
       const result = batchType === 'edit'
         ? await api.startBatchEdit(projectId, { imageId: currentImage!.id, modelId, parentVersionId: currentImage!.versionId, params, ...promptsInput })
         : await api.startBatchGenerate(projectId, { modelId, params, stylePrompt: batchStylePrompt.trim() || undefined, ...promptsInput });
-      batchProcessed.current = 0;
       setBatchProgress(null);
       startPolling(result.taskId, 'batch-edit', { imageId: batchType === 'edit' ? currentImage!.id : null, size });
       notify(batchType === 'edit' ? t('ws.batchStarted') : t('ws.batchTextStarted'), 'success');

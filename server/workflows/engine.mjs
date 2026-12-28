@@ -1,15 +1,29 @@
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { readZip } from '../zip.mjs';
-import { allSteps, blockedByMain, pathFor, variables, substitute, rowProblem, issues } from './catalog.mjs';
+import {
+  allSteps,
+  blockedByMain,
+  posterSize,
+  pathFor,
+  variables,
+  substitute,
+  rowProblem,
+  issues,
+} from './catalog.mjs';
 import { saveResults } from './project.mjs';
 import sharp from 'sharp';
+import { workflowThumbnail } from '../thumbnails.mjs';
 import { db, uid, now } from '../db.mjs';
 import { body, httpError } from '../http-request.mjs';
 import { withArchiveTransfer, streamZipResponse } from '../archives.mjs';
 import { processStep, resolveModels, previewSteps } from './processing.mjs';
 import {
   initWorkflows,
+  checkedSpec,
+  posterPath,
+  storePoster,
   spec,
   persist,
   loadRun,
@@ -17,6 +31,9 @@ import {
   sourcePath,
   storeFile,
   removeRun,
+  runSummaries,
+  historyRevision,
+  invalidateHistory,
   summary,
   publicRun,
 } from './storage.mjs';
@@ -175,6 +192,52 @@ async function execute(run, models, controller, services) {
   }
 }
 
+function savedFlows() {
+  return db.prepare('SELECT * FROM workflows ORDER BY updated_at DESC').all()
+    .map((row) => ({ ...spec(JSON.parse(row.definition)), id: row.id }));
+}
+
+// Run snapshots have no template ID. A preview must match the full definition,
+// independently of the selected model and automatic start setting.
+const signature = (flow) => JSON.stringify([flow.name, flow.steps, flow.format, flow.branches]);
+
+function historyPage(params, queue) {
+  const positions = new Map(queue.map((id, i) => [id, i + 1]));
+  const rows = runSummaries().map((r) =>
+    r.status === 'queued' ? { ...r, position: positions.get(r.id) } : r,
+  );
+  const library = params.get('view') === 'library';
+  if (!library && !params.has('page')) return { runs: rows };
+
+  const counts = { all: rows.length };
+  for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+  if (library) {
+    const wanted = new Set(savedFlows().map(signature));
+    const previews = [];
+    for (const r of rows) {
+      if (!wanted.size) break;
+      if (r.preview && wanted.delete(signature(r.flow))) previews.push(r);
+    }
+    return { runs: rows.slice(0, 3), previews, counts };
+  }
+
+  const status = params.get('status') || 'all';
+  const query = (params.get('q') || '').trim().toLowerCase();
+  // The client supplies localized status labels so search follows the current UI language.
+  const matching = rows.filter((r) => {
+    if (status !== 'all' && r.status !== status) return false;
+    if (!query) return true;
+    const label = params.get('label.' + r.status) || r.status;
+    return [r.flow.name, r.flow.format, label].join(' ').toLowerCase().includes(query);
+  });
+  const rank = (r) => r.status === 'running' ? 0 : (r.position ?? Number.MAX_SAFE_INTEGER);
+  matching.sort((a, b) => rank(a) - rank(b));
+  const size = 30;
+  const pages = Math.max(1, Math.ceil(matching.length / size));
+  const page = Math.min(pages, Math.max(1, Math.floor(Number(params.get('page'))) || 1));
+  return { runs: matching.slice((page - 1) * size, page * size), counts, page, pages, total: matching.length };
+}
+
 export function createWorkflows(services) {
   initWorkflows();
   let active;
@@ -188,7 +251,7 @@ export function createWorkflows(services) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
     res.once('close', () => controller.abort());
     const input = await body(req);
-    const flow = spec(input?.flow);
+    const flow = checkedSpec(input?.flow);
     if (flow.branches) throw invalid();
     const vector = flow.format.startsWith('svg');
     // Bound concurrent decodes. Let an aborted preview unwind before replacing it.
@@ -239,7 +302,7 @@ export function createWorkflows(services) {
         delete item.error;
       }
     } else throw invalid();
-    run.flow = spec(run.flow);
+    run.flow = checkedSpec(run.flow);
     if (run.flow.steps.some((s) => s.type === 'outfit') && !run.reference)
       throw httpError(400, 'workflow.reference', '请上传共用参考图');
     const models = resolveModels(run.flow, services);
@@ -288,9 +351,29 @@ export function createWorkflows(services) {
     const reply = (payload, status = 200) => services.json(res, status, payload);
     const [, , group, id, action, index, step, ext, ...extra] = pathname.split('/');
     const method = req.method;
+    if (group === 'workflows' && id === 'poster-backgrounds') {
+      if (method === 'POST' && !action) {
+        const png = await normalizeInput((await body(req))?.data);
+        const { width, height } = await sharp(png).metadata();
+        if (!posterSize(width, height)) throw httpError(400, 'workflow.layout', issues.layout);
+        return reply({ background: await storePoster(png), width, height }, 201);
+      }
+      if (method === 'GET' && action && !index) {
+        const bytes = await readFile(posterPath(action)).catch(() => {
+          throw httpError(404, 'workflow.background', '海报底图不存在');
+        });
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        return res.end(bytes);
+      }
+      throw invalid();
+    }
     if (pathname === '/api/workflows/preview' && method === 'POST') return renderPreview(req, res);
     if (pathname === '/api/workflows/check' && method === 'POST') {
-      const flow = spec(await body(req, 128 * 1024));
+      const flow = checkedSpec(await body(req, 128 * 1024));
       const { model, vision } = resolveModels(flow, services);
       return reply({
         image: model?.name,
@@ -325,33 +408,36 @@ export function createWorkflows(services) {
     if (group === 'workflows') {
       if (action || (id && !/^[a-f0-9-]+$/.test(id))) throw invalid();
       if (!id && method === 'GET') {
-        const flows = db
-          .prepare('SELECT * FROM workflows ORDER BY updated_at DESC')
-          .all()
-          .map((row) => ({ ...spec(JSON.parse(row.definition)), id: row.id }));
-        return reply({ flows });
+        return reply({ flows: savedFlows() });
       }
       if (id && method === 'DELETE') {
         db.prepare('DELETE FROM workflows WHERE id=?').run(id);
+        invalidateHistory();
         return reply({ ok: true });
       }
       if (method === 'POST' && !action) {
-        const flow = spec(await body(req, 128 * 1024));
+        const flow = checkedSpec(await body(req, 128 * 1024));
         if (id && !db.prepare('SELECT 1 FROM workflows WHERE id=?').get(id)) throw conflict();
         const key = id || uid();
         db.prepare('INSERT OR REPLACE INTO workflows VALUES (?,?,?)').run(key, JSON.stringify(flow), now());
+        invalidateHistory();
         return reply({ ...flow, id: key }, id ? 200 : 201);
       }
       throw invalid();
     }
     if (!id && method === 'GET') {
-      const runs = [];
-      for (const row of db.prepare('SELECT state FROM workflow_runs ORDER BY updated_at DESC').iterate())
-        runs.push(describe(JSON.parse(row.state)));
-      return reply({ runs });
+      // Skip summary scans and JSON serialization while a long step is still running.
+      const tag = '"' + createHash('sha256').update(historyRevision + url.search).digest('hex') + '"';
+      res.setHeader('ETag', tag);
+      res.setHeader('Cache-Control', 'private, no-cache');
+      if (req.headers['if-none-match'] === tag) {
+        res.writeHead(304);
+        return res.end();
+      }
+      return reply(historyPage(url.searchParams, queue));
     }
     if (!id && method === 'POST') {
-      const flow = spec(await body(req, 128 * 1024));
+      const flow = checkedSpec(await body(req, 128 * 1024));
       resolveModels(flow, services);
       const run = { id: uid(), flow, status: 'draft', items: [] };
       persist(run);
@@ -372,10 +458,7 @@ export function createWorkflows(services) {
       const asset = sharedFile ? item?.png : item?.files[+step]?.[ext];
       const absolute = assetPath(run, asset);
       if (ext !== 'svg' && url.searchParams.has('thumb')) {
-        const thumb = await sharp(await readFile(absolute))
-          .resize(280, 280, { fit: 'inside', withoutEnlargement: true })
-          .webp()
-          .toBuffer();
+        const thumb = await workflowThumbnail(absolute);
         res.writeHead(200, {
           'Content-Type': 'image/webp',
           'Cache-Control': 'private, max-age=3600',

@@ -1,4 +1,4 @@
-import type { Workflow, WorkflowRun, WorkflowSummary } from './types';
+import type { Workflow, WorkflowRun, WorkflowListing } from './types';
 import type { BasicOptions, LayerBounds } from './basicTools/types';
 import { imagePluginForOperation } from './plugins/catalog';
 import type { ImagePluginManifest, ModelMove } from './types';
@@ -185,6 +185,11 @@ export const workflowApi = {
     return file;
   },
   check: (flow:Workflow) => workflowPost<{image?:string;vision?:string;pair:boolean}>(workflowPath+'/check', flow),
+  posterURL: (id: string) => workflowPath + '/poster-backgrounds/' + id,
+  uploadPoster: async (file: File) =>
+    workflowPost<{ width: number; height: number; background: { id: string; size: number } }>(
+      workflowPath + '/poster-backgrounds', { data: await readFileAsDataUrl(file) },
+    ),
   sheet: (data:string) => workflowPost<{book:string;rels:string;sheets:Record<string,string>;strings?:string}>(workflowPath+'/sheet',{data}),
   project: (id:string,index:number|'all',projectId:string,name:string) =>
     workflowPost<{projectId:string;count:number}>(runPath+'/'+id+'/project',{index,projectId,name}),
@@ -199,7 +204,14 @@ export const workflowApi = {
     return response.blob();
   },
   flows: () => request<{ flows: Workflow[] }>(workflowPath),
-  history: () => request<{ runs: WorkflowSummary[] }>(runPath),
+  history: async (query: string, signal: AbortSignal, tag?: string) => {
+    const response = await fetch(runPath + '?' + query, {
+      signal, cache: 'no-store', headers: tag ? { 'If-None-Match': tag } : {},
+    });
+    if (response.status === 304) return null;
+    await checkResponse(response);
+    return { data: await response.json() as WorkflowListing, tag: response.headers.get('ETag') || undefined };
+  },
   save: (flow: Workflow) => workflowPost<Workflow>(flow.id ? workflowPath + '/' + flow.id : workflowPath, flow),
   delete: (id: string, isRun = false) => request((isRun ? runPath : workflowPath) + '/' + id, { method: 'DELETE' }),
   create: (flow: Workflow) => workflowPost<WorkflowRun>(runPath, flow),
@@ -221,7 +233,7 @@ export function readFileAsDataUrl(file: File) {
 }
 
 // List/thumbnail contexts load a downscaled copy; the canvas keeps the full
-// image. The server falls back to the original file for non-PNG sources.
+// image. The server keeps smaller originals and skips animated sources.
 export function thumbUrl(image: Pick<ProjectImage, 'url'>, width = 480) {
   return `${image.url}?w=${width}`;
 }

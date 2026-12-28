@@ -20,6 +20,13 @@ export const nodes = {
   ocr: { vision: true, choices: {} },
   vector: { choices: { poster: '', auto: '', logo: '', art: '', ink: '' } },
 };
+// Pango on Windows can resolve all generic families to one face. Use the
+// same allowlisted fallback lists in the SVG editor and the local renderer.
+export const posterFonts = {
+  sans: 'Arial,Microsoft YaHei,PingFang SC,Noto Sans CJK SC,sans-serif',
+  serif: 'Times New Roman,SimSun,Songti SC,Noto Serif CJK SC,serif',
+  monospace: 'Courier New,Menlo,DejaVu Sans Mono,Noto Sans Mono CJK SC,SimSun,monospace',
+};
 export const posterThemes = {
   coral: { base: '#ffe7d7', ink: '#9f241e', accent: '#ff643f' },
   forest: { base: '#e2f1e4', ink: '#134b3b', accent: '#46a882' },
@@ -50,6 +57,7 @@ export const templates = [
 export const issues = {
   branches: '最多 3 个附加分支，请检查分支名称、起点、步骤和格式',
   variables: '请检查变量名及每张图片的变量值',
+  layout: '请检查自由排版的画布、底图、商品和文字框，每行文字最多 100 字',
   poster: '海报标题需 1–24 个字符，副标题最多 48 个字符',
   outfit: '每个工作流只能添加一次模特换衣',
   reference: '请上传一张共用的模特或服装图片',
@@ -60,6 +68,63 @@ export const issues = {
   vector: '转 SVG 只能作为最后一步，且输出须包含 SVG',
   ocr: '文字识别后须直接转 SVG',
 };
+const line = (text, max) => typeof text === 'string' && text.length <= max && !/[\x00-\x1f\x7f]/.test(text);
+export function posterSize(width, height) {
+  return (
+    [width, height].every((n) => Number.isInteger(n) && n > 0 && n <= 8192) && width * height <= 40_000_000
+  );
+}
+
+// Bottom to top. Index zero is the product, positive indices refer to texts[i - 1].
+export function posterOrder(layout) {
+  return layout.order ?? Array.from({ length: layout.texts.length + 1 }, (_, i) => i);
+}
+
+function validLayout(layout) {
+  if (!layout || !posterSize(layout.width, layout.height)) return false;
+  const { background, color, photo, fit, texts, width, height } = layout;
+  const hex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  const box = (b) =>
+    b &&
+    (b.hidden === undefined || typeof b.hidden === 'boolean') &&
+    (b.locked === undefined || typeof b.locked === 'boolean') &&
+    [b.x, b.y, b.w, b.h].every(Number.isInteger) &&
+    b.x >= 0 &&
+    b.y >= 0 &&
+    b.w > 0 &&
+    b.h > 0 &&
+    b.x + b.w <= width &&
+    b.y + b.h <= height;
+  return (
+    (background === undefined ||
+      (typeof background?.id === 'string' &&
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(background.id) &&
+        Number.isSafeInteger(background.size) &&
+        background.size > 0)) &&
+    hex(color) &&
+    box(photo) &&
+    ['contain', 'cover'].includes(fit) &&
+    Array.isArray(texts) &&
+    texts.length <= 8 &&
+    (layout.order === undefined ||
+      (Array.isArray(layout.order) &&
+        layout.order.length === texts.length + 1 &&
+        new Set(layout.order).size === layout.order.length &&
+        layout.order.every((n) => Number.isInteger(n) && n >= 0 && n <= texts.length))) &&
+    texts.every(
+      (t) =>
+        box(t) &&
+        line(t.text, 100) &&
+        hex(t.color) &&
+        typeof t.bold === 'boolean' &&
+        (t.font === undefined || (typeof t.font === 'string' && Object.hasOwn(posterFonts, t.font))) &&
+        (t.fontSize === undefined || (Number.isInteger(t.fontSize) && t.fontSize >= 1 && t.fontSize <= 512)) &&
+        (t.tracking === undefined || (Number.isInteger(t.tracking) && t.tracking >= 0 && t.tracking <= 50)) &&
+        ['left', 'center', 'right'].includes(t.align),
+    )
+  );
+}
+
 function linearProblem(flow) {
   if (typeof flow?.name !== 'string' || !flow.name.trim() || flow.name.length > 50) return 'name';
   if (!Array.isArray(flow.steps) || !flow.steps.length || flow.steps.length > 10) return 'count';
@@ -67,9 +132,12 @@ function linearProblem(flow) {
   for (const [index, step] of flow.steps.entries()) {
     if (typeof step?.type !== 'string' || !Object.hasOwn(nodes, step.type) || typeof step.value !== 'string')
       return 'invalid';
+    if (step.type === 'poster' && step.value === 'custom') {
+      if (!validLayout(step.layout)) return 'layout';
+      continue;
+    }
+    if (step.layout !== undefined) return 'layout';
     if (step.type === 'poster') {
-      const line = (text, max) =>
-        typeof text === 'string' && text.length <= max && !/[\x00-\x1f\x7f]/.test(text);
       if (!line(step.headline, 24) || !step.headline.trim() || !line(step.subtitle ?? '', 48)) return 'poster';
     }
     if (step.type === 'outfit' && flow.steps.slice(0, index).some((s) => s.type === 'outfit')) return 'outfit';
@@ -132,6 +200,13 @@ export function allSteps(flow) {
 const token = /\{\{\s*([\p{L}\p{N}_-]{1,32})\s*\}\}/gu;
 function mapCopy(step, transform) {
   const next = { ...step };
+  if (step.layout) {
+    next.layout = {
+      ...step.layout,
+      texts: step.layout.texts.map((t) => t.hidden ? t : { ...t, text: transform(t.text) }),
+    };
+    return next;
+  }
   const fields = { poster: ['headline', 'subtitle'], prompt: ['value'], product: ['instruction'] };
   for (const field of fields[step.type] || [])
     if (typeof step[field] === 'string') next[field] = transform(step[field]);

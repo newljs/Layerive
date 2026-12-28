@@ -1,23 +1,96 @@
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { validateVector } from '../vector.mjs';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { db, DATA_ROOT, now, uid } from '../db.mjs';
 import { httpError } from '../http-request.mjs';
-import { issues, problem, pathFor, rowProblem } from './catalog.mjs';
+import { allSteps, issues, problem, pathFor, rowProblem } from './catalog.mjs';
 
 export const flowRoot = path.join(DATA_ROOT, 'workflows');
 export const validId = (value) =>
   typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+const posterRoot = path.join(flowRoot, 'posters');
+export function posterPath(id) {
+  if (!validId(id)) throw httpError(400, 'workflow.layout', '无效的海报底图');
+  return path.join(posterRoot, id);
+}
+
+export async function storePoster(png) {
+  const id = uid();
+  await mkdir(posterRoot, { recursive: true });
+  await writeFile(posterPath(id), png, { flag: 'wx' });
+  return { id, size: png.length };
+}
+
+function backgrounds(flow) {
+  return allSteps(flow)
+    .map((step) => step.layout?.background)
+    .filter(Boolean);
+}
+
+// Uploads are immutable. A template and any number of runs can share a file.
+// Sweep only at startup so drafts in other windows remain usable during editing.
+function sweepPosters() {
+  if (!existsSync(posterRoot)) return;
+  const unused = new Set(readdirSync(posterRoot).filter(validId));
+  if (!unused.size) return;
+  for (const { flow } of db
+    .prepare(
+      "SELECT definition AS flow FROM workflows UNION ALL SELECT json_extract(state,'$.flow') FROM workflow_runs",
+    )
+    .iterate()) {
+    for (const bg of backgrounds(JSON.parse(flow))) unused.delete(bg.id);
+  }
+  for (const id of unused) {
+    try {
+      unlinkSync(posterPath(id));
+    } catch (err) {
+      console.warn('Cannot clear unused poster', err.code);
+    }
+  }
+}
+
+export function checkedSpec(input) {
+  const flow = spec(input);
+  for (const bg of backgrounds(flow)) {
+    const file = statSync(posterPath(bg.id), { throwIfNoEntry: false });
+    if (!file?.isFile() || file.size !== bg.size)
+      throw httpError(400, 'workflow.background', '海报底图缺失，请重新上传');
+  }
+  return flow;
+}
+
+function cleanLayout({ width, height, color, background, photo, fit, texts, order }) {
+  const box = ({ x, y, w, h, locked, hidden }) => ({
+    x, y, w, h, ...(locked && { locked }), ...(hidden && { hidden }),
+  });
+  return {
+    width,
+    height,
+    color,
+    ...(background && { background: { id: background.id, size: background.size } }),
+    photo: box(photo),
+    fit,
+    ...(order && { order }),
+    texts: texts.map((t) => ({
+      ...box(t), text: t.text, color: t.color, align: t.align, bold: t.bold,
+      ...(t.font && { font: t.font }),
+      ...(t.fontSize && { fontSize: t.fontSize }),
+      ...(t.tracking && { tracking: t.tracking }),
+    })),
+  };
+}
+
 export function spec(input) {
   const issue = problem(input);
   if (issue) throw httpError(400, 'workflow.' + issue, issues[issue]);
   const model = (id) => (typeof id === 'string' ? id.slice(0, 200) : '');
   const clean = (steps) =>
-    steps.map(({ type, value, headline, subtitle, instruction }) => ({
+    steps.map(({ type, value, headline, subtitle, instruction, layout }) => ({
       type,
       value,
-      ...(type === 'poster' && { headline: headline.trim(), subtitle: subtitle?.trim() || '' }),
+      ...(layout && { layout: cleanLayout(layout) }),
+      ...(type === 'poster' && !layout && { headline: headline.trim(), subtitle: subtitle?.trim() || '' }),
       ...(type === 'product' && instruction?.trim() && { instruction: instruction.trim() }),
     }));
   return {
@@ -43,6 +116,7 @@ export function initWorkflows() {
     CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, definition TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS workflow_runs (id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT NOT NULL);
   `);
+  sweepPosters();
   for (const row of db
     .prepare("SELECT id,state FROM workflow_runs WHERE json_extract(state,'$.status') IN ('running','queued')")
     .all()) {
@@ -54,6 +128,26 @@ export function initWorkflows() {
   }
 }
 
+// Keep only the public summary, never the file list, OCR output or per-image variables.
+// All run writes go through persist/removeRun. Rebuild lazily after a restart or restore.
+let summaries;
+export let historyRevision = uid();
+export function invalidateHistory() {
+  historyRevision = uid();
+}
+
+export function runSummaries() {
+  if (!summaries) {
+    const entries = new Map();
+    for (const row of db.prepare('SELECT state FROM workflow_runs').iterate()) {
+      const run = JSON.parse(row.state);
+      entries.set(run.id, summary(run));
+    }
+    summaries = entries;
+  }
+  return [...summaries.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+}
+
 export function persist(run) {
   run.updatedAt = now();
   db.prepare('INSERT OR REPLACE INTO workflow_runs VALUES (?,?,?)').run(
@@ -61,6 +155,8 @@ export function persist(run) {
     JSON.stringify(run),
     run.updatedAt,
   );
+  if (summaries) summaries.set(run.id, summary(run));
+  invalidateHistory();
 }
 export function loadRun(id) {
   const row = db.prepare('SELECT state FROM workflow_runs WHERE id=?').get(id);
@@ -86,6 +182,8 @@ export function sourcePath(run, item) {
 
 export async function removeRun(run) {
   db.prepare('DELETE FROM workflow_runs WHERE id=?').run(run.id);
+  summaries?.delete(run.id);
+  invalidateHistory();
   await rm(path.join(flowRoot, run.id), { recursive: true, force: true });
 }
 
@@ -126,10 +224,13 @@ export function publicRun(run) {
 export function verifyWorkflowAssets(database, root, required) {
   const exists = (name) =>
     database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+  const checkBackgrounds = (flow) => {
+    for (const bg of backgrounds(flow)) required(root, 'data/workflows/', 'posters/' + bg.id, bg.size);
+  };
   if (exists('workflows')) {
     for (const row of database.prepare('SELECT id,definition FROM workflows').iterate()) {
       if (!validId(row.id)) throw new Error('Invalid workflow ID');
-      spec(JSON.parse(row.definition));
+      checkBackgrounds(spec(JSON.parse(row.definition)));
     }
   }
   if (!exists('workflow_runs')) return;
@@ -138,6 +239,7 @@ export function verifyWorkflowAssets(database, root, required) {
     if (!validId(row.id) || run.id !== row.id || !Array.isArray(run.items) || run.items.length > 200)
       throw new Error('Invalid workflow run');
     const flow = spec(run.flow);
+    checkBackgrounds(flow);
     const outfit = flow.steps.some((s) => s.type === 'outfit');
     if (run.reference) {
       const { name, png } = run.reference;

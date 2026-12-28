@@ -548,6 +548,12 @@ html[data-theme='dark'] .wf {
   background: color-mix(in srgb, var(--wf-warn) 10%, transparent);
   color: var(--wf-warn);
 }
+.wf .wf-pagination {
+  justify-content: center;
+  margin: 20px 0;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
 .wf-records > div {
   margin-top: 12px;
   padding: 16px 20px;
